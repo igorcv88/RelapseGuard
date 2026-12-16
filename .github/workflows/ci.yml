@@ -18,9 +18,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # O repositório usa objetos Git SHA-256; actions/checkout@v4 cria um repositório SHA-1
+      # e falha ao buscar o commit. Checkout manual, somente leitura e sem credenciais.
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::error::fetched $actual, expected $GITHUB_SHA (ref moved; a newer run supersedes this one)"
+            exit 1
+          fi
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
