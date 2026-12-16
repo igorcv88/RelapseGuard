@@ -15,6 +15,8 @@ captures/
 .cxx/
 *.aab
 *.apk
+# Modelo inerte do placeholder (gerado por device/android/placeholder/build-template.sh).
+!android/app/src/main/assets/placeholder-template.apk
 output-metadata.json
 
 # IntelliJ
