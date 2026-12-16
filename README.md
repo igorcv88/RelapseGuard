@@ -6,14 +6,15 @@ Não é diagnóstico, vigilância geral ou substituto de tratamento. Não promet
 
 ## Estado
 
-**Sessão B, etapa 0: sem validação física.** Nada neste repositório foi testado no aparelho de referência.
+**Sessão B1: MVP Android de bloqueio manual, aguardando validação física.** A suspensão nativa via KernelSU foi aprovada fisicamente com um app de teste. O app em si ainda não foi testado no aparelho.
 
 | Componente | Estado |
 |---|---|
 | `core/`: sessão, política, protocolo v1, catálogo, registro de alterações próprias, cobertura | Implementado, coberto por testes JVM |
 | `catalog/services.json` | Semente; **todo identificador é `candidate`** e nunca é aplicado até ser verificado |
-| `device/android/`: inventário só de leitura e PoC de suspensão | Escrito e verificado por shellcheck; **não executado em aparelho** |
-| App Android (detector Accessibility, enforcer, UI) | Não iniciado; depende do inventário físico |
+| `device/android/`: inventário só de leitura e PoC de suspensão | Executados no aparelho; inventário corrigido após falsos negativos |
+| `android/app`: gatilho manual, enforcer root, watchdog, expiração/reboot, modo de teste, UI mínima | Implementado; **não validado no aparelho** |
+| Detector Accessibility e perfis conhecidos | Próxima rodada, após a validação do enforcer |
 | Prevenção de download/instalação | Não iniciada; requer PoC no build real |
 | Home Assistant, LAN, desktop, IA | Fases C a E |
 
@@ -23,6 +24,7 @@ O checkpoint atual e o próximo bloqueador estão em [docs/checkpoints.md](docs/
 
 ```text
 core/       Regras determinísticas em Kotlin/JVM, sem I/O (consumidas pelo app Android)
+android/    App Android (módulo :app)
 catalog/    ServiceCatalog versionado (categorias instagram e dating)
 protocol/   JSON Schema do evento de sessão v1
 device/     Scripts para o aparelho: inventário sanitizado e PoC de suspensão
@@ -33,22 +35,23 @@ docs/       Arquitetura, decisões e checkpoints
 
 - Gatilho local inicia sessão imediatamente, sem IA, rede ou coordenador.
 - Gatilho repetido, retry ou duplicata durante `LOCKED` não prolonga nem encurta a sessão.
-- Dentro do mesmo boot o tempo restante vem do relógio monotônico. Após reboot é reconciliado pelo relógio de parede, sem nunca crescer: relógio atrasado não cria sessão infinita. Relógio adiantado offline pode encurtar a sessão, e isso é uma limitação declarada.
+- Sessão e carência de 48 h não dependem do relógio do sistema: contam o tempo monotônico e só creditam o tempo desligado com hora de rede. Sem ela, a sessão pode durar mais, nunca menos, e nunca é infinita.
 - Evento remoto expirado não ressuscita. A mesma origem não encadeia sessões. Sessões distintas válidas coexistem e vale a maior, sem encurtar nenhuma.
 - O escopo remoto é limitado ao que a política local pré-autoriza.
 - O protocolo rejeita campos desconhecidos, de modo que nenhum conteúdo trafega por acréscimo.
-- A restauração reverte somente suspensões registradas como próprias.
+- A restauração reverte somente suspensões registradas como próprias, com intenção gravada antes de cada ação.
+- Pacotes essenciais e ferramentas de recuperação (KernelSU Manager, Termux, App Manager, Play Store, WhatsApp, telefonia) nunca são suspensos.
 - Fallback pós-instalação é `DEGRADED`, nunca contado como veto de instalação.
 - O catálogo rejeita colisões e domínios/pacotes de infraestrutura compartilhada (WhatsApp, Play Store, Google, Meta genérico, CDNs).
 
 ## Desenvolvimento
 
 ```sh
-./gradlew test detekt
+./gradlew :core:test detekt :app:lintDebug :app:assembleDebug
 shellcheck -s sh device/android/*.sh
 ```
 
-Requer JDK 21. A CI roda os mesmos passos em cada push e PR.
+Requer JDK 21 e Android SDK 36. A CI roda os mesmos passos em cada push e PR e publica o APK de debug por 3 dias. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
 
 ## Privacidade
 

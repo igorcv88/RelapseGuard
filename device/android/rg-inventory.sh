@@ -39,25 +39,36 @@ fi
 
 section "users"
 # Somente id e flags; o nome do usuário é descartado.
+USERS=$(pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9]*\):.*/\1/p')
 pm list users 2>/dev/null | sed -n 's/.*UserInfo{\([0-9]*\):[^:]*:\([0-9a-fA-F]*\)}\(.*\)/user=\1 flags=\2\3/p'
 
 section "pm_capabilities"
-pm help 2>&1 | grep -E '^\s*(suspend|unsuspend|install-create|set-installer)' | sed 's/^ */cmd: /'
+pm help 2>&1 | grep -E '^[[:space:]]*(suspend|unsuspend|install-create|install-commit|set-installer)' | sed 's/^[[:space:]]*/cmd: /'
+
+# Presença por usuário vem de consulta direta ao Package Manager, com ID exato.
+# O dumpsys só complementa versão e estado; ausência de texto nele não prova ausência do app.
+INSTALLED_DIR=$(mktemp -d 2>/dev/null || echo /data/local/tmp/rg-inv.$$)
+mkdir -p "$INSTALLED_DIR"
+for u in $USERS; do
+  cmd package list packages --user "$u" </dev/null 2>/dev/null | sed -n 's/^package://p' > "$INSTALLED_DIR/$u"
+done
 
 describe_pkg() {
   pkg="$1"
+  where=""
+  for u in $USERS; do grep -qxF "$pkg" "$INSTALLED_DIR/$u" && where="$where $u"; done
+  if [ -z "$where" ]; then printf 'pkg=%s present=false\n' "$pkg"; return; fi
   out=$(dumpsys package "$pkg" </dev/null 2>/dev/null)
-  printf '%s' "$out" | grep -q "Package \[$pkg\]" || { printf 'pkg=%s present=false\n' "$pkg"; return; }
   vc=$(printf '%s\n' "$out" | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
   vn=$(printf '%s\n' "$out" | sed -n 's/^ *versionName=//p' | head -1)
   inst=$(printf '%s\n' "$out" | sed -n 's/^ *installerPackageName=//p' | head -1)
-  printf 'pkg=%s present=true versionCode=%s versionName=%s installer=%s\n' "$pkg" "$vc" "$vn" "$inst"
-  printf '%s\n' "$out" | grep -E '^ +User [0-9]+:' | sed 's/^ *//' | while read -r line; do
-    u=$(printf '%s' "$line" | sed -n 's/^User \([0-9]*\):.*/\1/p')
+  printf 'pkg=%s present=true users=%s versionCode=%s versionName=%s installer=%s\n' "$pkg" "$(printf '%s' "${where# }" | tr ' ' ',')" "$vc" "$vn" "$inst"
+  for u in $where; do
+    # Primeira ocorrência do bloco do usuário (o dumpsys pode repeti-lo).
+    line=$(printf '%s\n' "$out" | grep -m1 -E "^ +User $u:.*installed=")
     flags=$(printf '%s' "$line" | grep -oE '(installed|hidden|suspended|stopped|enabled)=[^ ]*' | tr '\n' ' ')
     printf '  user=%s %s\n' "$u" "$flags"
   done
-  printf '%s\n' "$out" | grep -m1 -oE 'signatures=PackageSignatures\{[^}]*\}' | sed 's/^/  /'
 }
 
 section "stores_installers"
@@ -82,6 +93,7 @@ if [ -n "$PKGS_FILE" ] && [ -f "$PKGS_FILE" ]; then
 else
   echo "no packages file (generate with catalog-packages.py)"
 fi
+rm -rf "$INSTALLED_DIR"
 
 section "network"
 for p in net.dns1 net.dns2; do prop "$p"; done

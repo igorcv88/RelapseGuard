@@ -1,5 +1,45 @@
 # Checkpoints
 
+## B1 — 16/12/2026 · MVP Android de bloqueio manual privilegiado
+
+**Evidência física recebida** (inventário e teste do usuário; arquivos fora do Git). SM-S938B, Android 17/API 37, One UI 9, build CP2A.260605.016, KernelSU 3.3.0 (UAPI 2), LSPosed 2.2.1, bootloader bloqueado, verified boot green, SELinux enforcing. `cmd package suspend/unsuspend` como root (`u:r:ksu:s0`) suspendeu e restaurou um app de teste, e o sistema exibiu "App isn't available … managed by root". Usuários 0 e 150. Instagram presente só no usuário 0.
+
+**Feito.**
+- `core/`:
+  - `Countdown` substitui o relógio de parede em sessões e na carência. Conta o tempo monotônico no boot. Credita o tempo desligado só com hora confiável (`currentNetworkTimeClock`) e nunca aumenta o restante.
+  - Ledger com intenção prévia (`beginSuspend/beginRestore` → persistir → executar → observar → `resolve`).
+  - `ReconcilePlanner` com recusa de pacotes essenciais e de recuperação (`NeverSuspend`).
+  - Parsers `PmOutput`, `StateCodec` e modo de teste (2/5/15 min, app único fora do catálogo, sem escopo de categorias).
+- `android/app`:
+  - Enforcer em thread única.
+  - `RootGateway` com operações tipadas (inventário por usuário, observação via `dumpsys`, suspend/unsuspend em lote, appop de alarme exato). Não há API de shell genérico.
+  - `WatchdogService`, serviço em primeiro plano apenas durante `LOCKED`, que reage a `PACKAGES_UNSUSPENDED`, `PACKAGE_ADDED`, `PACKAGE_REPLACED` e `PACKAGE_CHANGED` com debounce.
+  - Alarme único monotônico (expiração ou 15 min) e reconciliação no boot (`LOCKED_BOOT_COMPLETED`).
+  - UI com estado, cobertura por capacidade e por alvo, política e modo de teste.
+- Inventário corrigido para presença por usuário via `cmd package list packages --user`, com correspondência exata e primeira ocorrência por usuário.
+- CI publica o APK de debug por 3 dias e passa a rodar o lint do Android.
+
+**Decisões.**
+- Alvos do catálogo entram somente quando instalados com o package ID exato (observação local). Candidatos não instalados não geram ação, e download e instalação continuam fora do escopo.
+- Sem hora confiável após reboot, o tempo desligado não conta: a sessão pode durar mais, nunca menos, e nunca é infinita. Isso resolve a pendência de relógio + reboot da etapa B0, sem depender do HA.
+- Watchdog: eventos só do usuário 0. O usuário 150 é coberto pelo alarme de 15 min.
+- Root suspende como "root": desinstalar o app não desfaz as suspensões (ver `docs/recovery.md`).
+
+**Testes.** `:core:test` (JVM) e Detekt passando, `:app:assembleDebug` compilado. O lint do Android só roda na CI, porque o Maven limitou as requisições nesta máquina.
+
+**Não validado.** Todo o app no aparelho.
+
+**Sessão física única (ordem).**
+1. Conceder root ao app no KernelSU Manager. Abrir o app e conferir "Root: disponível".
+2. Modo de teste com o app InstallerX Revived (teste), 2 min. Verificar:
+   - suspensão e diálogo ao abrir;
+   - expiração automática;
+   - abertura normal depois.
+3. Teste de 15 min com reboot no meio. Verificar que a suspensão persiste e que o restante não encurta.
+4. Watchdog: durante um teste, `su -c 'cmd package unsuspend --user 0 <pkg>'` pelo adb deve voltar a ser suspenso em segundos. Repetir no usuário 150 (alarme, até 15 min) se o app estiver instalado lá.
+5. Só então, sessão real (`Iniciar proteção agora`) e conferência de Instagram nos usuários presentes.
+
+
 ## B0 — 16/12/2026 · fundação determinística, sem aparelho
 
 **Feito.** Licença, `core/` (sessão, política com carência, protocolo v1, catálogo e validador, ledger de alterações próprias, relatório de cobertura por capacidade), catálogo semente, JSON Schema, scripts de inventário e de PoC de suspensão, CI.

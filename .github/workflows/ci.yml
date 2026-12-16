@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   core:
-    name: Core tests, Detekt and device scripts
+    name: Core tests, Android build and device scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -38,8 +38,33 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/wrapper-validation@v4
       - uses: gradle/actions/setup-gradle@v4
-      - name: JVM tests (session, policy, protocol, catalog) and Detekt
-        run: ./gradlew --no-daemon test detekt
+      - name: Android SDK 36
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -d "$ANDROID_HOME/build-tools/36.0.0" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          fi
+      - name: Core tests, Detekt, Android lint and debug APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.RG_KEYSTORE_BASE64 }}
+          RG_KEYSTORE_PASSWORD: ${{ secrets.RG_KEYSTORE_PASSWORD }}
+          RG_KEY_ALIAS: ${{ secrets.RG_KEY_ALIAS }}
+          RG_KEY_PASSWORD: ${{ secrets.RG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
+            export RG_KEYSTORE_FILE="$RUNNER_TEMP/rg.jks"
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RG_KEYSTORE_FILE"
+          fi
+          ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleDebug
+      # APK temporário para validação física. Sem os segredos RG_KEYSTORE_*, cada execução
+      # usa uma chave de debug diferente e outra build não atualiza a instalada.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelapseGuard-debug-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 3
       - name: Shellcheck device scripts
         run: shellcheck -s sh device/android/*.sh
       - name: Catalog package list

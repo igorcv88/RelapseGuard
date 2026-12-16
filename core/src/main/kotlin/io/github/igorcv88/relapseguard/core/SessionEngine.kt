@@ -1,15 +1,5 @@
 package io.github.igorcv88.relapseguard.core
 
-/**
- * Instantâneo de relógio. [elapsedMs] é monotônico dentro de um boot
- * (Android `SystemClock.elapsedRealtime`); [bootId] muda a cada boot
- * (Android `/proc/sys/kernel/random/boot_id`).
- */
-data class Now(val wallMs: Long, val elapsedMs: Long, val bootId: String)
-
-/** Ponto de referência persistido para calcular o tempo restante sem confiar só no relógio de parede. */
-data class Anchor(val bootId: String, val elapsedMs: Long, val wallMs: Long, val remainingMs: Long)
-
 data class TrackedSession(
     val event: SessionEvent,
     val local: Boolean,
@@ -53,32 +43,20 @@ sealed interface RemoteResult {
  * - prazo restante nunca passa da duração autorizada da sessão;
  * - duplicata, retry ou novo gatilho durante LOCKED não prolonga nem encurta;
  * - evento expirado não ressuscita; outbox não reativa evento antigo;
- * - após reboot o restante é reconciliado pelo relógio de parede, mas nunca cresce
- *   (relógio atrasado não cria sessão infinita; adiantado pode encurtar: limitação documentada).
+ * - prazo controlado por [Countdown]: relógio do sistema não encurta nem prolonga sessões.
  */
 class SessionEngine(
     private val deviceId: String,
     private val newId: () -> String,
     private val maxClockSkewMs: Long = DEFAULT_SKEW_MS,
 ) {
-    fun remaining(ts: TrackedSession, now: Now): Long {
-        val a = ts.anchor
-        val left = if (a.bootId == now.bootId) {
-            a.remainingMs - (now.elapsedMs - a.elapsedMs).coerceAtLeast(0)
-        } else if (now.wallMs >= a.wallMs) {
-            a.remainingMs - (now.wallMs - a.wallMs)
-        } else {
-            // Relógio voltou para trás: o tempo desligado é desconhecido; conta-se zero, sem crescer.
-            a.remainingMs
-        }
-        return left.coerceIn(0, minOf(a.remainingMs, ts.event.durationMs))
-    }
+    fun remaining(ts: TrackedSession, now: Now): Long = Countdown.remaining(ts.anchor, now, ts.event.durationMs)
 
     /** Reancora todas as sessões no boot atual e descarta expiradas. Chamar no boot e periodicamente. */
     fun tick(state: EngineState, now: Now): EngineState {
         val live = state.sessions.mapNotNull { ts ->
             val left = remaining(ts, now)
-            if (left <= 0) null else ts.copy(anchor = Anchor(now.bootId, now.elapsedMs, now.wallMs, left))
+            if (left <= 0) null else ts.copy(anchor = Countdown.reanchor(ts.anchor, now, ts.event.durationMs))
         }
         val liveIds = live.map { it.event.sessionId }.toSet()
         return state.copy(
@@ -115,12 +93,14 @@ class SessionEngine(
             policyVersion = policy.version,
             catalogVersion = catalogVersion,
             scope = policy.sessionScope,
-            startedAtMs = now.wallMs,
-            expiresAtMs = now.wallMs + policy.sessionDurationMs,
+            startedAtMs = now.trustedWallMs ?: now.wallMs,
+            expiresAtMs = (now.trustedWallMs ?: now.wallMs) + policy.sessionDurationMs,
         )
+        // Sessão de teste bloqueia só o app de teste escolhido, nunca as categorias reais.
+        val applied = if (risk == RiskCode.SYNTHETIC_TEST) emptySet() else policy.sessionScope
         val ts = TrackedSession(
-            event, local = true, appliedScope = policy.sessionScope,
-            anchor = Anchor(now.bootId, now.elapsedMs, now.wallMs, policy.sessionDurationMs),
+            event, local = true, appliedScope = applied,
+            anchor = Countdown.start(now, policy.sessionDurationMs),
         )
         return s.copy(
             sessions = s.sessions + ts,
@@ -138,8 +118,10 @@ class SessionEngine(
         if (event.durationMs !in PolicyLimits.MIN_SESSION_MS..PolicyLimits.MAX_SESSION_MS) {
             return s to RemoteResult.Rejected("duration out of bounds")
         }
-        if (event.startedAtMs > now.wallMs + maxClockSkewMs) return s to RemoteResult.Rejected("starts in the future")
-        val leftByWall = event.expiresAtMs - now.wallMs
+        if (event.startedAtMs > (now.trustedWallMs ?: now.wallMs) + maxClockSkewMs) return s to RemoteResult.Rejected("starts in the future")
+        // Entre dispositivos só há o relógio absoluto; prefere-se a fonte confiável.
+        val reference = now.trustedWallMs ?: now.wallMs
+        val leftByWall = event.expiresAtMs - reference
         if (leftByWall <= 0) return s.copy(seenEvents = seen) to RemoteResult.Expired
         if (s.sessions.any { it.event.deviceId == event.deviceId }) {
             return s.copy(seenEvents = seen) to RemoteResult.SameOriginActive
@@ -149,7 +131,7 @@ class SessionEngine(
         val left = minOf(leftByWall, event.durationMs)
         val ts = TrackedSession(
             event, local = event.deviceId == deviceId, appliedScope = applied,
-            anchor = Anchor(now.bootId, now.elapsedMs, now.wallMs, left),
+            anchor = Countdown.start(now, left),
         )
         return s.copy(sessions = s.sessions + ts, seenEvents = seen) to RemoteResult.Accepted
     }

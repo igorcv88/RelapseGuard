@@ -15,7 +15,7 @@ class SessionEngineTest {
     private fun now(wall: Long, elapsed: Long, boot: String = "boot-1") = Now(wall, elapsed, boot)
 
     private fun started(at: Now = now(t0, 1_000)): Pair<EngineState, SessionEvent> {
-        val (s, r) = engine.startLocal(EngineState(), at, policy, 1, EventType.RISK_TRIGGER, RiskCode.SYNTHETIC_TEST)
+        val (s, r) = engine.startLocal(EngineState(), at, policy, 1, EventType.RISK_TRIGGER, RiskCode.KNOWN_PROFILE)
         return s to assertIs<StartResult.Started>(r).event
     }
 
@@ -63,18 +63,26 @@ class SessionEngineTest {
         assertEquals(FlowStatus.Ready(setOf(Category.DATING)), engine.status(after, now(t0 + 7 * h, 1_000 + 7 * h), p))
     }
 
-    @Test fun rebootUsesWallClockButNeverGrows() {
+    @Test fun rebootWithoutTrustedTimeNeverShortens() {
         val (s, _) = started()
         val checkpoint = engine.tick(s, now(t0 + h, 1_000 + h)) // 5 h restantes
-        // Reboot: 30 min desligado, relógio honesto.
-        val honest = now(t0 + h + 30 * 60_000, 5_000, "boot-2")
-        assertEquals(4 * h + 30 * 60_000, (engine.status(checkpoint, honest, policy) as FlowStatus.Locked).remainingMs)
-        // Reboot com relógio atrasado 3 dias: não cresce além do checkpoint.
-        val rolledBack = now(t0 - 72 * h, 5_000, "boot-2")
-        assertEquals(5 * h, (engine.status(checkpoint, rolledBack, policy) as FlowStatus.Locked).remainingMs)
-        // Depois de reancorar no novo boot, volta a contar pelo monotônico.
-        val re = engine.tick(checkpoint, rolledBack)
-        assertEquals(4 * h, (engine.status(re, now(t0 - 71 * h, 5_000 + h, "boot-2"), policy) as FlowStatus.Locked).remainingMs)
+        // Reboot com relógio do sistema adiantado 3 dias: nada muda, tempo desligado não é creditado.
+        val forward = now(t0 + 72 * h, 5_000, "boot-2")
+        assertEquals(5 * h, (engine.status(checkpoint, forward, policy) as FlowStatus.Locked).remainingMs)
+        val re = engine.tick(checkpoint, forward)
+        assertEquals(4 * h, (engine.status(re, now(t0 + 73 * h, 5_000 + h, "boot-2"), policy) as FlowStatus.Locked).remainingMs)
+    }
+
+    @Test fun trustedTimeCreditsDowntimeAcrossReboot() {
+        val start = Now(t0, 1_000, "boot-1", trustedWallMs = t0)
+        val (s0, r) = engine.startLocal(EngineState(), start, policy, 1, EventType.VOLUNTARY, RiskCode.VOLUNTARY)
+        assertIs<StartResult.Started>(r)
+        val cp = engine.tick(s0, Now(t0 + h, 1_000 + h, "boot-1", t0 + h))
+        // Desligado 2 h; após o boot ainda sem rede: 5 h. Quando a hora confiável chega: 3 h.
+        val offline = engine.tick(cp, Now(t0 + 99 * h, 2_000, "boot-2", null))
+        assertEquals(5 * h, (engine.status(offline, Now(t0 + 99 * h, 2_000, "boot-2"), policy) as FlowStatus.Locked).remainingMs)
+        val online = Now(t0 + 3 * h, 2_000, "boot-2", t0 + 3 * h)
+        assertEquals(3 * h, (engine.status(offline, online, policy) as FlowStatus.Locked).remainingMs)
     }
 
     @Test fun remoteSessionAcceptedOnceAndDuplicatesIgnored() {
@@ -120,6 +128,16 @@ class SessionEngineTest {
         val igOnly = Policy(version = 1, sessionScope = setOf(Category.INSTAGRAM))
         val (s, _) = engine.acceptRemote(EngineState(), n, remote("device-bbbb", t0), igOnly)
         assertEquals(setOf(Category.INSTAGRAM), engine.status(s, n, igOnly).blocked)
+    }
+
+    @Test fun testSessionLocksWithoutCategories() {
+        val test = Policy(version = 1, sessionDurationMs = 5 * 60_000L, testPackage = "com.example.test")
+        val n = now(t0, 1_000)
+        val (s, r) = engine.startLocal(EngineState(), n, test, 1, EventType.VOLUNTARY, RiskCode.SYNTHETIC_TEST)
+        assertIs<StartResult.Started>(r)
+        val st = assertIs<FlowStatus.Locked>(engine.status(s, n, policy))
+        assertEquals(emptySet(), st.blocked)
+        assertEquals(5 * 60_000L, st.remainingMs)
     }
 
     @Test fun acknowledgeOnlyDrainsOutbox() {
