@@ -7,7 +7,7 @@ import android.content.Intent
 /**
  * Gatilhos do harness físico, alcançáveis apenas por root (`am broadcast -n`), pois o receptor
  * não é exportado. Só há operações que restringem ou reconciliam: iniciar um teste curto em um
- * pacote não essencial e forçar reconciliação. Não existe ação que encerre ou reduza restrições.
+ * pacote não essencial (opcionalmente com um domínio reservado RFC 2606) e forçar reconciliação. Não existe ação que encerre ou reduza restrições.
  */
 class HarnessReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -18,7 +18,7 @@ class HarnessReceiver : BroadcastReceiver() {
                 val pkg = intent.getStringExtra("package").orEmpty()
                 val minutes = intent.getIntExtra("minutes", 0)
                 if (minutes in ALLOWED_MINUTES) {
-                    enforcer.startTestAsync(pkg, minutes * 60_000L)
+                    enforcer.startTestAsync(pkg, minutes * 60_000L, intent.getStringExtra("domain"))
                 }
                 enforcer.reconcileAsync("harness-test") { pending.finish() }
             }

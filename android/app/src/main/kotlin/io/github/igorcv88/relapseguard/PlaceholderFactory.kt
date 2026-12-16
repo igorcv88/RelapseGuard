@@ -1,6 +1,7 @@
 package io.github.igorcv88.relapseguard
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import io.github.igorcv88.relapseguard.core.PackageTarget
@@ -8,6 +9,7 @@ import io.github.igorcv88.relapseguard.core.Placeholder
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 
@@ -30,6 +32,29 @@ class PlaceholderFactory(private val context: Context) {
         unsigned.delete()
         return signed
     }
+
+    /** SHA-256 do certificado da chave de placeholders deste aparelho; null se ainda não existe. */
+    fun ourCertSha256(): String? {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return (ks.getCertificate(ALIAS) as? X509Certificate)?.encoded?.let(::sha256)
+    }
+
+    /**
+     * SHA-256 do certificado de assinatura do pacote instalado (em qualquer perfil). null quando
+     * não foi possível ler: o chamador trata como inconclusivo, nunca como ausência.
+     */
+    fun installedCertSha256(packageName: String): String? = try {
+        val info = context.packageManager.getPackageInfo(
+            packageName,
+            PackageManager.PackageInfoFlags.of((PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.MATCH_UNINSTALLED_PACKAGES).toLong()),
+        )
+        // Vários signatários = não é um placeholder nosso; o chamador recebe um valor que não casa.
+        info.signingInfo?.apkContentsSigners?.let { if (it.size == 1) sha256(it[0].toByteArray()) else "multiple" }
+    } catch (_: PackageManager.NameNotFoundException) {
+        null
+    }
+
+    private fun sha256(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
     private fun keyPair(): Pair<PrivateKey, X509Certificate> {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

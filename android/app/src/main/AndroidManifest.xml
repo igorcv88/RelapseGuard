@@ -12,7 +12,14 @@
     <uses-permission
         android:name="android.permission.INTERACT_ACROSS_USERS"
         tools:ignore="ProtectedPermissions" />
-    <!-- Sem QUERY_ALL_PACKAGES: inventário e estado de pacotes vêm do helper root. -->
+    <!--
+        Necessária: sem visibilidade, o sistema filtra PACKAGE_ADDED/REMOVED e PACKAGES_UNSUSPENDED
+        de pacotes invisíveis ao receptor (falhas físicas B1-04/B2-01). Também lê o certificado de
+        placeholders. App distribuído fora da Play Store; nenhum dado de apps é lido ou exportado.
+    -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
 
     <application
         android:allowBackup="false"

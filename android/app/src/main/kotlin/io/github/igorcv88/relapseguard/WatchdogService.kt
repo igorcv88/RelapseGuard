@@ -34,6 +34,7 @@ class WatchdogService : Service() {
     private var registered = false
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            EventStats.received(intent.action)
             handler.removeCallbacks(reconcile)
             handler.postDelayed(reconcile, DEBOUNCE_MS)
         }
@@ -60,6 +61,8 @@ class WatchdogService : Service() {
             registerReceiver(receiver, packages, RECEIVER_EXPORTED)
         }
         registered = true
+        EventStats.mode = if (allUsersActive) "all_users" else "own_user"
+        EventStats.registeredAtElapsed = android.os.SystemClock.elapsedRealtime()
     }
 
     /**
@@ -107,6 +110,7 @@ class WatchdogService : Service() {
     override fun onDestroy() {
         if (registered) unregisterReceiver(receiver)
         allUsersActive = false
+        EventStats.mode = "not_registered"
         handler.removeCallbacks(reconcile)
         super.onDestroy()
     }

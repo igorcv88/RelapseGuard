@@ -6,7 +6,7 @@ Não é diagnóstico, vigilância geral ou substituto de tratamento. Não promet
 
 ## Estado
 
-**Sessão B1.1/B2: watchdog independente da UI, cobertura de perfis e barreira de instalação por placeholder, aguardando validação física pelo harness (`docs/physical-testing.md`).** B1: A suspensão nativa via KernelSU foi aprovada fisicamente com um app de teste. O app em si ainda não foi testado no aparelho.
+**Sessão B1.1/B2: watchdog independente da UI, cobertura de perfis e barreira de instalação por placeholder, aguardando validação física pelo harness (`docs/physical-testing.md`). B1.2/B3: correção de eventos, identidade do placeholder por certificado e bloqueio web por nome de host em validação.** B1: A suspensão nativa via KernelSU foi aprovada fisicamente com um app de teste. O app em si ainda não foi testado no aparelho.
 
 | Componente | Estado |
 |---|---|

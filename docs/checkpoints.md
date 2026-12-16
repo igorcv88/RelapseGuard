@@ -1,5 +1,40 @@
 # Checkpoints
 
+## B1.2 + B3 — 17/12/2026 · eventos, identidade do placeholder e web por nome de host
+
+**Evidência física da rodada anterior** (APK `0435754`): 8 PASS, 2 FAIL, 4 SKIP.
+
+- **FAIL:** B1-04 e B2-01.
+- **Diagnóstico:** B2-05 só passou porque o reinício do serviço reconcilia. Nenhum evento do Package Manager chegou ao app. Causa provável: visibilidade de pacotes (Android 11+). Sem `QUERY_ALL_PACKAGES`, removida na B1, o sistema filtra `PACKAGE_*` e `PACKAGES_UNSUSPENDED` de pacotes invisíveis ao receptor.
+
+**Feito.**
+- `QUERY_ALL_PACKAGES` restaurada, com justificativa.
+- Diagnóstico sanitizado em `status.json.events`: modo de registro (`all_users`/`own_user`), contagem por ação, latência do primeiro evento até a reconciliação e visibilidade.
+- Fallback em sessão: 15 → 5 min. Eventos continuam sendo o mecanismo principal.
+- Placeholder: identidade = marcador **e** certificado da chave AndroidKeyStore (`PlaceholderIdentityCheck`).
+  - Marcador com outra assinatura é tratado como app real e nunca removido.
+  - Leitura incompleta = inconclusivo, sem ação.
+- B3: cadeia própria `rg_web` (iptables/ip6tables) com regras por nome (`WebRules`):
+  - SNI TLS → RST;
+  - DNS em texto claro → DROP.
+  - Aplicada só a domínios verificados e ao domínio de teste RFC 2606.
+  - Verificada por contagem de regras e salto; reaplicada se divergir; removida ao fim.
+  - Cobertura WEB no máximo `DEGRADED` (QUIC/ECH).
+- Catálogo:
+  - 6 serviços de relacionamento adicionados como `candidate`;
+  - o harness agora coleta título, desenvolvedor e hosts da ficha da Play.
+- Harness `regress`:
+  - pendências desta rodada, B3 e fixture impostora;
+  - B1-01 exige ausência de processo;
+  - não alcançados viram `SKIP` explícito.
+  - Modo `play` para investigar download.
+
+**Não validado.** Tudo no aparelho, em especial:
+
+- que a visibilidade era a causa;
+- `xt_string` disponível no kernel;
+- `registerReceiverAsUser` em perfil secundário.
+
 ## B1.1 + B2 — 16/12/2026 · watchdog, perfis e barreira de instalação
 
 **Feito.**

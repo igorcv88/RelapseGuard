@@ -14,6 +14,7 @@ import io.github.igorcv88.relapseguard.core.FlowStatus
  */
 object Scheduler {
     private const val CHECK_MS = 15 * 60_000L
+    private const val SESSION_CHECK_MS = 5 * 60_000L
     private const val RETRY_MS = 5 * 60_000L
 
     fun schedule(context: Context, flow: FlowStatus, pendingWork: Boolean) {
@@ -23,7 +24,8 @@ object Scheduler {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val delay = when {
-            flow is FlowStatus.Locked -> minOf(flow.remainingMs + 1_000, CHECK_MS)
+            // Em sessão, o fallback é curto; eventos continuam sendo o mecanismo principal.
+            flow is FlowStatus.Locked -> minOf(flow.remainingMs + 1_000, SESSION_CHECK_MS)
             flow.blocked.isNotEmpty() -> CHECK_MS // bloqueio permanente: mesmo fallback de 15 min
             pendingWork -> RETRY_MS
             else -> {

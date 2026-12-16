@@ -41,6 +41,23 @@ object StatusFile {
             .put("placeholders", JSONArray(s.placeholders.sorted()))
             .put("placeholder_failures", JSONArray(s.placeholderFailures.sorted()))
             .put("inconclusive", JSONArray(s.inconclusive.sorted()))
+            .put(
+                "events",
+                JSONObject()
+                    .put("mode", EventStats.mode)
+                    .put("registered_elapsed_ms", EventStats.registeredAtElapsed)
+                    .put("counts", JSONObject(EventStats.counts.toMap()))
+                    .put("last_event_to_reconcile_ms", EventStats.lastEventToReconcileMs)
+                    .put("query_all_packages", context.checkSelfPermission("android.permission.QUERY_ALL_PACKAGES") == android.content.pm.PackageManager.PERMISSION_GRANTED),
+            )
+            .put(
+                "web",
+                JSONObject()
+                    .put("domains", JSONArray(s.webDomains.filter { it in io.github.igorcv88.relapseguard.core.WebRules.TEST_DOMAINS }.sorted()))
+                    .put("domain_count", s.webDomains.size)
+                    .put("rules_ok", s.webRulesOk ?: JSONObject.NULL)
+                    .put("hits", s.webHits),
+            )
         val f = AtomicFile(java.io.File(context.createDeviceProtectedStorageContext().filesDir, NAME))
         val out = f.startWrite()
         try {

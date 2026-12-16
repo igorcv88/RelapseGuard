@@ -14,6 +14,8 @@ data class PersistedState(
     val testTargets: Map<String, String> = emptyMap(),
     /** Placeholders instalados (ou com instalação pretendida) pelo RelapseGuard. */
     val placeholders: Set<String> = emptySet(),
+    /** session_id -> domínio de teste (RFC 2606) do harness. */
+    val testDomains: Map<String, String> = emptyMap(),
 )
 
 object StateCodec {
@@ -36,6 +38,7 @@ object StateCodec {
             .put("pending_suspend", targets(s.ledger.pendingSuspend)).put("pending_restore", targets(s.ledger.pendingRestore)))
         .put("test_targets", JSONObject(s.testTargets))
         .put("placeholders", JSONArray(s.placeholders.sorted()))
+        .put("test_domains", JSONObject(s.testDomains))
         .toString()
 
     fun decode(raw: String): PersistedState {
@@ -62,6 +65,7 @@ object StateCodec {
             pendingPolicy = pp?.let { PendingPolicy(policy(it.getJSONObject("policy")), anchor(it.getJSONObject("anchor")), it.getLong("effective_at")) },
             testTargets = tt,
             placeholders = o.optJSONArray("placeholders")?.let { strings(it).toSet() } ?: emptySet(),
+            testDomains = o.optJSONObject("test_domains")?.let { j -> j.keySet().associateWith { j.getString(it) } } ?: emptyMap(),
         )
     }
 

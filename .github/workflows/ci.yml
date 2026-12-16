@@ -63,10 +63,11 @@ jobs:
           set -euo pipefail
           cp android/fixture/build/outputs/apk/target/debug/fixture-target-debug.apk dist/lab-target.apk
           cp android/fixture/build/outputs/apk/control/debug/fixture-control-debug.apk dist/lab-control.apk
+          cp android/fixture/build/outputs/apk/impostor/debug/fixture-impostor-debug.apk dist/lab-impostor.apk
           cp device/android/rg-harness.sh dist/
           cp docs/physical-testing.md dist/ROTEIRO.md
           python3 -I device/android/catalog-packages.py catalog/services.json > dist/catalog-packages.txt
-          (cd dist && sha256sum lab-target.apk lab-control.apk rg-harness.sh > harness.sha256)
+          (cd dist && sha256sum lab-target.apk lab-control.apk lab-impostor.apk rg-harness.sh > harness.sha256)
           ls -l dist
       - uses: actions/upload-artifact@v4
         if: github.repository == 'igorcv88/RelapseGuard'

@@ -118,3 +118,24 @@ object PlaceholderPlanner {
     fun resolve(ledger: Set<String>, placeholdersInstalled: Set<String>, desired: Set<String>): Set<String> =
         ledger.filter { it in placeholdersInstalled || it in desired }.toSet()
 }
+
+/** Identidade de um pacote instalado com o package ID de um placeholder. */
+enum class PlaceholderIdentity { OURS, FOREIGN, ABSENT, INCONCLUSIVE }
+
+object PlaceholderIdentityCheck {
+    /**
+     * Só é nosso com o marcador de versão **e** o certificado da chave do aparelho. Marcador sem
+     * certificado igual é de terceiros: nunca é removido. Leitura incompleta não autoriza ação.
+     *
+     * @param installed null = leitura inconclusiva; false = ausente em todos os perfis.
+     * @param signerSha256 SHA-256 do certificado instalado; null = não foi possível ler.
+     */
+    fun classify(installed: Boolean?, versionName: String?, signerSha256: String?, ourSha256: String?): PlaceholderIdentity = when {
+        installed == null -> PlaceholderIdentity.INCONCLUSIVE
+        !installed -> PlaceholderIdentity.ABSENT
+        versionName != Placeholder.VERSION_NAME -> PlaceholderIdentity.FOREIGN
+        signerSha256 == null || ourSha256 == null -> PlaceholderIdentity.INCONCLUSIVE
+        signerSha256.equals(ourSha256, ignoreCase = true) -> PlaceholderIdentity.OURS
+        else -> PlaceholderIdentity.FOREIGN
+    }
+}

@@ -2,6 +2,7 @@ package io.github.igorcv88.relapseguard
 
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PmOutput
+import io.github.igorcv88.relapseguard.core.WebRules
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -101,6 +102,60 @@ class RootGateway(private val ownPackage: String) {
         return out.lineSequence().any { it.trim() == "Success" }
     }
 
+    /** Resultado da aplicação das regras web por família (iptables = IPv4, ip6tables = IPv6). */
+    data class WebState(val ok: Boolean, val ruleCounts: Map<String, Int>, val hits: Long)
+
+    /**
+     * Recria a cadeia própria `rg_web` com as regras de [io.github.igorcv88.relapseguard.core.WebRules]
+     * e garante o salto no topo do OUTPUT. Só toca a cadeia própria e o salto para ela.
+     */
+    fun applyWebRules(rules: List<String>): Boolean {
+        val chain = WebRules.CHAIN
+        val out = run(
+            FAMILIES.joinToString("; ") { t ->
+                "{ $t -w -N $chain 2>/dev/null; $t -w -F $chain && " +
+                    rules.joinToString("") { r -> "$t -w -A $chain $r && " } +
+                    "{ $t -w -C OUTPUT -j $chain || $t -w -I OUTPUT 1 -j $chain; } && echo '@@ok $t'; }"
+            },
+        )
+        return FAMILIES.all { t -> out.lineSequence().any { it.trim() == "@@ok $t" } }
+    }
+
+    /** Remove o salto e a cadeia própria. Idempotente. */
+    fun clearWebRules() {
+        val chain = WebRules.CHAIN
+        run(FAMILIES.joinToString("; ") { t -> "while $t -w -D OUTPUT -j $chain; do :; done; $t -w -F $chain; $t -w -X $chain; true" })
+    }
+
+    /** Estado observado: regras na cadeia, salto presente e pacotes casados (contadores do kernel). */
+    fun webState(): WebState {
+        val chain = WebRules.CHAIN
+        val out = run(
+            FAMILIES.joinToString("; ") { t ->
+                "echo '@@fam $t'; $t -w -C OUTPUT -j $chain && echo '@@jump'; $t -w -S $chain | grep -c '^-A '; " +
+                    "echo @@hits; $t -w -L $chain -v -n -x | awk 'NR>2{s+=\$1} END{print s+0}'"
+            },
+        )
+        val counts = HashMap<String, Int>()
+        val jumps = HashSet<String>()
+        var hits = 0L
+        var fam: String? = null
+        var expectHits = false
+        for (line in out.lineSequence().map { it.trim() }) {
+            when {
+                line.startsWith("@@fam ") -> fam = line.removePrefix("@@fam ")
+                line == "@@jump" -> fam?.let { jumps += it }
+                line == "@@hits" -> expectHits = true
+                expectHits -> {
+                    hits += line.toLongOrNull() ?: 0
+                    expectHits = false
+                }
+                line.toIntOrNull() != null -> fam?.let { counts[it] = line.toInt() }
+            }
+        }
+        return WebState(jumps.containsAll(FAMILIES), counts, hits)
+    }
+
     /** Permite alarmes exatos para expiração pontual. Afeta só este app. */
     fun allowExactAlarms() {
         run("appops set $ownPackage SCHEDULE_EXACT_ALARM allow")
@@ -136,7 +191,8 @@ class RootGateway(private val ownPackage: String) {
         return out
     }
 
-    private companion object {
-        const val TIMEOUT_S = 60L
+    companion object {
+        private const val TIMEOUT_S = 60L
+        val FAMILIES = listOf("iptables", "ip6tables")
     }
 }

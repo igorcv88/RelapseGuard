@@ -14,6 +14,8 @@ import io.github.igorcv88.relapseguard.core.NeverSuspend
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PersistedState
 import io.github.igorcv88.relapseguard.core.Placeholder
+import io.github.igorcv88.relapseguard.core.PlaceholderIdentity
+import io.github.igorcv88.relapseguard.core.PlaceholderIdentityCheck
 import io.github.igorcv88.relapseguard.core.PlaceholderPlanner
 import io.github.igorcv88.relapseguard.core.Policy
 import io.github.igorcv88.relapseguard.core.PolicyStore
@@ -23,6 +25,7 @@ import io.github.igorcv88.relapseguard.core.RiskCode
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
+import io.github.igorcv88.relapseguard.core.WebRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
@@ -46,6 +49,9 @@ data class Snapshot(
     val placeholderFailures: Set<String> = emptySet(),
     val inconclusive: Set<String> = emptySet(),
     val lastReconcileLatencyMs: Long? = null,
+    val webDomains: Set<String> = emptySet(),
+    val webRulesOk: Boolean? = null,
+    val webHits: Long = 0,
     val crossUserEvents: Boolean = false,
 )
 
@@ -59,6 +65,8 @@ class Enforcer private constructor(private val app: Context) {
     private val clock = DeviceClock(app)
     private val root = RootGateway(app.packageName)
     private val placeholders = PlaceholderFactory(app)
+    private var lastWeb: Set<String>? = null
+    private var webCleaned = false
     private val catalog: ServiceCatalog = app.assets.open("services.json").use { CatalogCodec.decode(it.reader().readText()) }
     private val _snapshot = MutableStateFlow(Snapshot(catalogPending = catalog.pendingVerification()))
     val snapshot: StateFlow<Snapshot> = _snapshot
@@ -83,11 +91,12 @@ class Enforcer private constructor(private val app: Context) {
     }
 
     /** Execução de teste: um app não essencial, fora do catálogo, por poucos minutos. */
-    fun startTestAsync(pkg: String, durationMs: Long) = worker.execute {
+    fun startTestAsync(pkg: String, durationMs: Long, domain: String? = null) = worker.execute {
         val invalid = when {
             !PackageTarget.PACKAGE.matches(pkg) -> "Package ID inválido"
             !NeverSuspend.allows(pkg, app.packageName) -> "Pacote protegido: não pode ser usado no teste"
             catalog.services.any { s -> s.packages.any { it.id == pkg } } -> "Pacotes do catálogo não são usados no modo de teste"
+            domain != null && domain !in WebRules.TEST_DOMAINS -> "Domínio de teste não permitido"
             else -> null
         }
         if (invalid != null) {
@@ -98,7 +107,8 @@ class Enforcer private constructor(private val app: Context) {
             val test = Policy(version = s.policy.version, sessionDurationMs = durationMs, testPackage = pkg)
             val (es, r) = engine(s).startLocal(s.engine, now, test, catalog.version, EventType.VOLUNTARY, RiskCode.SYNTHETIC_TEST)
             if (r is StartResult.Started) {
-                s.copy(engine = es, testTargets = s.testTargets + (r.event.sessionId to pkg)) to "Teste iniciado"
+                val domains = if (domain != null) s.testDomains + (r.event.sessionId to domain) else s.testDomains
+                s.copy(engine = es, testTargets = s.testTargets + (r.event.sessionId to pkg), testDomains = domains) to "Teste iniciado"
             } else {
                 s to "Teste indisponível durante uma sessão ativa"
             }
@@ -162,7 +172,7 @@ class Enforcer private constructor(private val app: Context) {
         store.promote(now)
         val engineState = eng.tick(s.engine, now)
         val live = engineState.sessions.map { it.event.sessionId }.toSet()
-        s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, testTargets = s.testTargets.filterKeys { it in live })
+        s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, testTargets = s.testTargets.filterKeys { it in live }, testDomains = s.testDomains.filterKeys { it in live })
         repo.save(s)
         val flow = eng.status(s.engine, now, s.policy)
         val testPkg = s.testTargets.values.firstOrNull()
@@ -190,9 +200,16 @@ class Enforcer private constructor(private val app: Context) {
         val candidates = desiredTargets(inventory, flow.blocked, testPkg)
         val obs = observeOrNull(candidates + s.ledger.tracked, wantedPh + s.placeholders + (installedAnywhere intersect wantedPh))
             ?: return failObserve(s, flow, testPkg, now.wallMs, t0, reason)
-        val phInstalled = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys
+        val ourCert = runCatching { placeholders.ourCertSha256() }.getOrNull()
+        val identity = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.associateWith { pkg ->
+            PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert)
+        }
+        // Só é placeholder nosso com marcador + certificado; marcador alheio é tratado como app real.
+        val phInstalled = identity.filterValues { it == PlaceholderIdentity.OURS }.keys
+        val phUnclear = identity.filterValues { it == PlaceholderIdentity.INCONCLUSIVE }.keys
         // Placeholder nunca é alvo de suspensão; inconclusivos não geram ação nem resolvem o ledger.
-        val desired = candidates.filter { it.packageName !in phInstalled && it.packageName !in obs.inconclusive }.toSet()
+        val unclear = obs.inconclusive + phUnclear
+        val desired = candidates.filter { it.packageName !in phInstalled && it.packageName !in unclear }.toSet()
         val seen = obs.suspended.keys
         var ledger = s.ledger.resolve(obs.suspended.filterValues { it }.keys, seen)
         val plan = ReconcilePlanner.plan(desired, obs.suspended.filterValues { it }.keys, ledger, app.packageName)
@@ -213,8 +230,8 @@ class Enforcer private constructor(private val app: Context) {
 
         // B2: placeholder para alvos verificados que não estão instalados de verdade em nenhum perfil.
         val realInstalled = installedAnywhere - phInstalled
-        val phPlan = PlaceholderPlanner.plan(wantedPh - obs.inconclusive, realInstalled, phInstalled, s.placeholders)
-        val toRemove = phPlan.toRemove - obs.inconclusive
+        val phPlan = PlaceholderPlanner.plan(wantedPh - unclear, realInstalled - phUnclear, phInstalled, s.placeholders)
+        val toRemove = phPlan.toRemove - unclear
         var phFinal = phInstalled
         var phFailed = emptySet<String>()
         if (phPlan.toInstall.isNotEmpty() || toRemove.isNotEmpty()) {
@@ -227,7 +244,10 @@ class Enforcer private constructor(private val app: Context) {
             toRemove.forEach { pkg -> runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) } }
             val again = observeOrNull(emptySet(), phPlan.toInstall + toRemove)
             if (again != null) {
-                val nowPh = again.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys
+                val nowPh = again.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.filter { pkg ->
+                    PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert) ==
+                        PlaceholderIdentity.OURS
+                }.toSet()
                 phFinal = (phFinal - (phPlan.toInstall + toRemove)) + nowPh
                 phFailed = phPlan.toInstall - nowPh
             }
@@ -237,6 +257,8 @@ class Enforcer private constructor(private val app: Context) {
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
             repo.save(s)
         }
+
+        val web = reconcileWeb(flow, s)
 
         val targets = (desired + plan.refused).associateWith { t ->
             when {
@@ -250,7 +272,7 @@ class Enforcer private constructor(private val app: Context) {
         val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
         val execution = when {
             !active -> CoverageStatus.NOT_SUPPORTED
-            obs.inconclusive.isNotEmpty() -> CoverageStatus.DEGRADED
+            unclear.isNotEmpty() -> CoverageStatus.DEGRADED
             wanted.isEmpty() -> CoverageStatus.NO_TARGETS
             wanted.all { finalState[it] == true } -> CoverageStatus.APPLIED
             else -> CoverageStatus.FAILED
@@ -259,7 +281,7 @@ class Enforcer private constructor(private val app: Context) {
         val install = when {
             !active -> CoverageStatus.NOT_SUPPORTED
             phFailed.isNotEmpty() -> CoverageStatus.FAILED
-            unverified > 0 || obs.inconclusive.isNotEmpty() -> CoverageStatus.DEGRADED
+            unverified > 0 || unclear.isNotEmpty() -> CoverageStatus.DEGRADED
             wantedPh.isEmpty() -> CoverageStatus.NO_TARGETS
             else -> CoverageStatus.APPLIED
         }
@@ -273,14 +295,17 @@ class Enforcer private constructor(private val app: Context) {
                         Capability.INSTALL to install,
                         // Download pela loja não é observável; o placeholder só impede a instalação.
                         Capability.DOWNLOAD to CoverageStatus.NOT_SUPPORTED,
-                        Capability.WEB to CoverageStatus.NOT_SUPPORTED,
+                        Capability.WEB to web.status,
                         Capability.LAN to CoverageStatus.NOT_SUPPORTED,
                     ),
                 ),
                 targets = targets,
                 placeholders = phFinal,
                 placeholderFailures = phFailed,
-                inconclusive = obs.inconclusive,
+                inconclusive = unclear,
+                webDomains = web.domains,
+                webRulesOk = web.ok,
+                webHits = web.hits,
                 message = _snapshot.value.message,
             ),
             pendingWork = ledger.tracked.isNotEmpty() || s.placeholders.isNotEmpty() || phFailed.isNotEmpty(),
@@ -288,9 +313,52 @@ class Enforcer private constructor(private val app: Context) {
         Log.i(TAG, "reconcile($reason): desired=${desired.size} suspend=${plan.toSuspend.size} restore=${plan.toRestore.size} ph+=${phPlan.toInstall.size} ph-=${toRemove.size}")
     }
 
+    private data class WebResult(val status: CoverageStatus, val domains: Set<String>, val ok: Boolean?, val hits: Long)
+
+    /**
+     * B3: regras por nome de host para domínios verificados das categorias bloqueadas e o domínio de
+     * teste. Nunca APPLIED: DNS cifrado é coberto pelo SNI, mas QUIC/ECH não; ver [WebRules].
+     */
+    private fun reconcileWeb(flow: FlowStatus, s: PersistedState): WebResult {
+        val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
+        val wanted = (catalog.enforceableDomains(flow.blocked) + s.testDomains.values).filter(WebRules::valid).toSet()
+        val unverified = catalog.services.filter { it.category in flow.blocked }.sumOf { sv -> sv.domains.count { !it.evidence.enforceable } }
+        return try {
+            if (wanted.isEmpty()) {
+                // Limpa uma vez por processo (regras de um processo anterior) e sempre que havia regras.
+                if (lastWeb != null || !webCleaned) root.clearWebRules()
+                lastWeb = null
+                webCleaned = true
+                return WebResult(
+                    when {
+                        !active -> CoverageStatus.NOT_SUPPORTED
+                        unverified > 0 -> CoverageStatus.DEGRADED
+                        else -> CoverageStatus.NO_TARGETS
+                    },
+                    emptySet(), null, 0,
+                )
+            }
+            val rules = WebRules.rules(wanted)
+            var st = root.webState()
+            val intact = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == rules.size }
+            if (lastWeb != wanted || !intact) {
+                val applied = root.applyWebRules(rules)
+                if (!applied) Log.w(TAG, "web rules failed")
+                lastWeb = if (applied) wanted else null
+                st = root.webState()
+            }
+            val ok = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == rules.size }
+            WebResult(if (ok) CoverageStatus.DEGRADED else CoverageStatus.FAILED, wanted, ok, st.hits)
+        } catch (e: RootGateway.RootUnavailable) {
+            Log.w(TAG, "web: ${e.message}")
+            WebResult(CoverageStatus.FAILED, wanted, false, 0)
+        }
+    }
+
     @Suppress("LongParameterList")
     private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
         val latency = SystemClock.elapsedRealtime() - t0
+        if (reason == "watchdog") EventStats.reconciled()
         _snapshot.value = snap.copy(lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive)
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
         Scheduler.schedule(app, flow, pendingWork)

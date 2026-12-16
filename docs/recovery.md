@@ -34,9 +34,19 @@ adb shell su -c 'for p in $(pm list packages | sed s/package://); do dumpsys pac
 
 Desinstalar um placeholder manualmente durante uma sessão ativa faz o app recolocá-lo na próxima reconciliação.
 
+Um pacote só é tratado como placeholder do RelapseGuard se tiver o marcador **e** o certificado da chave do aparelho (AndroidKeyStore). Um pacote com o marcador e outra assinatura é tratado como app real: pode ser suspenso, mas nunca é removido. Se a chave do aparelho se perder (dados do app apagados), os placeholders antigos passam a ser "de terceiros" e precisam ser removidos pelo comando acima.
+
+## Regras web (B3)
+
+Durante uma restrição, o app mantém a cadeia própria `rg_web` no `OUTPUT` de `iptables` e `ip6tables`. A cadeia não persiste após o reboot; o app a recria na reconciliação. Remoção administrativa:
+
+```sh
+adb shell su -c 'for t in iptables ip6tables; do while $t -w -D OUTPUT -j rg_web; do :; done; $t -w -F rg_web; $t -w -X rg_web; done'
+```
+
 ## Desinstalação
 
 As suspensões são feitas pelo root (o sistema mostra "managed by root"). Por isso **não são desfeitas ao desinstalar o app**. Antes de desinstalar ou trocar uma build de CI assinada com outra chave, faça um destes:
 
 - aguarde a sessão expirar e confirme na tela que nenhum alvo aparece como "suspenso"; ou
-- execute o procedimento acima, incluindo a remoção de placeholders.
+- execute o procedimento acima, incluindo a remoção de placeholders e das regras web.

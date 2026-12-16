@@ -19,6 +19,9 @@ android {
     productFlavors {
         create("target") { dimension = "role"; applicationIdSuffix = ".target" }
         create("control") { dimension = "role"; applicationIdSuffix = ".control" }
+        // Mesmo package ID do alvo e o marcador de versão do placeholder, mas outra assinatura:
+        // o RelapseGuard deve tratá-lo como app real (suspender, nunca desinstalar).
+        create("impostor") { dimension = "role"; applicationIdSuffix = ".target"; versionName = "relapseguard-placeholder" }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

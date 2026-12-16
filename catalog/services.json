@@ -1,6 +1,6 @@
 {
   "catalog_version": 1,
-  "revised_on": "2026-12-16",
+  "revised_on": "2026-12-17",
   "_comment": "Semente. Todo identificador e candidate: nao verificado, nunca aplicado. Promover a official (fonte + data) ou observed_local (aparelho autorizado) antes de usar.",
   "services": [
     {
@@ -351,6 +351,155 @@
       "domains": [
         {
           "host": "pof.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "romeo",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.planetromeo.android.app",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "planetromeo.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "romeo.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "jackd",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "mobi.jackd.android",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "jackd.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "coffee_meets_bagel",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.coffeemeetsbagel",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "coffeemeetsbagel.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "lovoo",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "net.lovoo.android",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "lovoo.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "match",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.match.android.matchmobile",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "match.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "boo",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "enterprises.dating.boo",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "boo.world",
           "evidence": "candidate",
           "include_subdomains": true
         }

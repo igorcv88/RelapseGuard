@@ -1,12 +1,17 @@
 #!/system/bin/sh
-# RelapseGuard — harness de validação física (B1.1/B2). Executa no próprio aparelho, como root.
+# RelapseGuard — harness de validação física (B1.1/B2/B3). Executa no próprio aparelho, como root.
 #
-# Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [run|preflight|cleanup]"
-#   run        preflight + etapas 1–4 (padrão). Retoma da última etapa concluída.
+# Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [regress|run|play|preflight|cleanup]"
+#   regress    (padrão) só as pendências: eventos (B1-04), placeholder pós-remoção (B2-01),
+#              multipart (B2-03), identidade do placeholder, web/rede (B3) e perfil secundário.
+#   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
+#   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
 #   preflight  somente leitura.
 #   cleanup    remove só as fixtures da suíte, quando não há sessão de teste ativa.
 #
-# Escopo: apenas as fixtures sintéticas io.github.igorcv88.relapseguard.lab.{target,control}.
+# Escopo: apenas as fixtures sintéticas io.github.igorcv88.relapseguard.lab.{target,control} e os
+# domínios reservados example.org/example.net (RFC 2606). O modo play usa um app Google ausente
+# do aparelho apenas como pacote de teste; nada é baixado sem o toque do usuário.
 # Nenhum app real é instalado, removido ou suspenso. O harness não tem operação que encerre,
 # reduza ou contorne uma sessão: só inicia testes curtos e pede reconciliação. Com sessão real
 # ativa, nenhuma etapa mutável é executada.
@@ -25,6 +30,9 @@ STATUS=/data/user_de/0/$APP/files/status.json
 OUT=/sdcard/Download/RelapseGuard_Physical_Validation.json
 RES=$WORK/results.tsv
 PH_MARK=relapseguard-placeholder
+TEST_DOMAIN=example.org
+CONTROL_DOMAIN=example.com
+MODE=regress
 ACT_TEST=$APP.harness.START_TEST
 ACT_REC=$APP.harness.RECONCILE
 
@@ -65,7 +73,26 @@ not() { ! "$@"; }
 
 # -f 32 = FLAG_INCLUDE_STOPPED_PACKAGES: alcança o app mesmo antes da primeira abertura.
 reconcile() { am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_REC" </dev/null >/dev/null 2>&1; }
-start_test() { am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_TEST" --es package "$LAB_T" --ei minutes "$1" </dev/null >/dev/null 2>&1; }
+start_test() { # MINUTOS [PACOTE] [DOMÍNIO]
+  if [ -n "${3:-}" ]; then
+    am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_TEST" --es package "${2:-$LAB_T}" --ei minutes "$1" --es domain "$3" </dev/null >/dev/null 2>&1
+  else
+    am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_TEST" --es package "${2:-$LAB_T}" --ei minutes "$1" </dev/null >/dev/null 2>&1
+  fi
+}
+compact() { tr -d '\n ' < "$STATUS" 2>/dev/null; }
+events() { compact | grep -o '"events":{[^}]*{[^}]*}[^}]*}' | sed 's/"events"://; s/"//g'; }
+ev_total() { compact | grep -o '"counts":{[^}]*}' | grep -o ':[0-9]*' | tr -d ':' | awk '{s+=$1} END{print s+0}'; }
+web_field() { compact | grep -o '"web":{[^}]*}' | grep -o "\"$1\":[^,}]*" | cut -d: -f2 | tr -d '"'; }
+CURL=""
+for x in /data/data/com.termux/files/usr/bin/curl curl; do command -v "$x" >/dev/null 2>&1 && { CURL=$x; break; }; done
+# https_probe HOST [IP] -> código de saída do curl (0 = conectou; 35/56 = TLS recusado/reset; 6/28 = DNS/timeout)
+https_probe() {
+  if [ -n "${2:-}" ]; then "$CURL" -s -o /dev/null --max-time 8 --resolve "$1:443:$2" "https://$1/" </dev/null
+  else "$CURL" -s -o /dev/null --max-time 8 "https://$1/" </dev/null; fi
+  echo $?
+}
+resolve_ip() { "$CURL" -s -o /dev/null --max-time 8 -w '%{remote_ip}' "https://$1/" </dev/null; }
 flow() { jget flow; }
 test_pkg() { jget test_package; }
 lab_session() { [ "$(flow)" = LOCKED ] && [ "$(test_pkg)" = "$LAB_T" ]; }
@@ -147,7 +174,11 @@ stage1() {
   installed 0 "$LAB_T" || { result B1-01 FAIL 0 "fixture instalada" "install=$r" "pré-condição"; return; }
   start_test 5
   if lat=$(wait_for 30 suspended 0 "$LAB_T"); then
-    result B1-01 PASS "$lat" "alvo suspenso no usuário 0; abertura sem processo" "suspended=true $(open_probe)"
+    o=$(open_probe)
+    case "$o" in
+      *process=no_process*) result B1-01 PASS "$lat" "alvo suspenso no usuário 0; abertura sem processo" "suspended=true $o" ;;
+      *) result B1-01 FAIL "$lat" "alvo suspenso no usuário 0; abertura sem processo" "suspended=true $o" ;;
+    esac
   else
     result B1-01 FAIL "$lat" "alvo suspenso no usuário 0" "suspended=false flow=$(flow)"; return
   fi
@@ -294,6 +325,145 @@ stage4() {
   fi
 }
 
+# ---------- modo regress ----------
+# R1: teste de 5 min com fixture alvo instalada e domínio de teste.
+reg1() {
+  baseline
+  [ -n "$CURL" ] && ip=$(resolve_ip "$TEST_DOMAIN") || ip=""
+  lab_install 0 "$HERE/lab-target.apk" >/dev/null
+  installed 0 "$LAB_T" || { result B1-01 FAIL 0 "fixture instalada" "not installed" "pré-condição"; return; }
+  start_test 5 "$LAB_T" "$TEST_DOMAIN"
+  if lat=$(wait_for 30 suspended 0 "$LAB_T"); then
+    o=$(open_probe)
+    case "$o" in
+      *process=no_process*) result B1-01 PASS "$lat" "alvo suspenso; abertura sem processo" "suspended=true $o" ;;
+      *) result B1-01 FAIL "$lat" "alvo suspenso; abertura sem processo" "suspended=true $o" ;;
+    esac
+  else
+    result B1-01 FAIL "$lat" "alvo suspenso no usuário 0" "suspended=false flow=$(flow)"; return
+  fi
+  sleep 3 # fim do debounce do próprio início
+  e0=$(ev_total)
+  cmd package unsuspend --user 0 "$LAB_T" </dev/null >/dev/null 2>&1
+  if lat=$(wait_for 30 suspended 0 "$LAB_T"); then
+    sleep 1
+    result B1-04 PASS "$lat" "liberação externa revertida por evento" "events $e0->$(ev_total) $(events)"
+  else
+    result B1-04 FAIL "$lat" "liberação externa revertida por evento" "events $e0->$(ev_total) $(events)" "sem reconciliação em 30 s"
+    reconcile; wait_for 20 suspended 0 "$LAB_T" >/dev/null
+  fi
+
+  # B3: SNI do domínio de teste recusado; controle no mesmo provedor livre; DNS em texto claro registrado.
+  if [ -z "$CURL" ]; then
+    result B3-01 SKIP 0 "TLS para $TEST_DOMAIN recusado" "curl ausente" "pré-condição"
+  else
+    w=$(web_field rules_ok); h0=$(web_field hits)
+    sni=$(https_probe "$TEST_DOMAIN" "$ip"); ctl=$(https_probe "$CONTROL_DOMAIN"); dns=$(https_probe "$TEST_DOMAIN")
+    reconcile; sleep 2; h1=$(web_field hits)
+    if [ "$w" = true ] && [ "$sni" != 0 ] && [ "$ctl" = 0 ]; then
+      result B3-01 PASS 0 "TLS para $TEST_DOMAIN recusado, $CONTROL_DOMAIN livre" "rules_ok=$w sni_exit=$sni control_exit=$ctl dns_exit=$dns hits $h0->$h1 coverage_web=$(cov WEB)"
+    else
+      result B3-01 FAIL 0 "TLS para $TEST_DOMAIN recusado, $CONTROL_DOMAIN livre" "rules_ok=$w sni_exit=$sni control_exit=$ctl dns_exit=$dns hits $h0->$h1 ip=${ip:+known}"
+    fi
+  fi
+
+  e0=$(ev_total)
+  lab_uninstall "$LAB_T"
+  if lat=$(wait_for 30 is_placeholder "$LAB_T"); then
+    ph=$(compact | grep -o '"placeholders":\[[^]]*\]' | grep -c "$LAB_T")
+    result B2-01 "$( [ "$ph" -gt 0 ] && echo PASS || echo FAIL)" "$lat" "remoção na sessão -> placeholder próprio (marcador + certificado)" \
+      "events $e0->$(ev_total) identity_ours=$ph"
+    r=$(lab_install 0 "$HERE/lab-target.apk")
+    if is_placeholder "$LAB_T" && ! printf '%s' "$r" | grep -q '^Success'; then
+      result B2-01-reinstall PASS 0 "reinstalação recusada" "install=$r"
+    else
+      result B2-01-reinstall FAIL 0 "reinstalação recusada" "install=$r version=$(vname "$LAB_T")"
+    fi
+    multipart
+  else
+    result B2-01 FAIL "$lat" "placeholder após remoção durante a sessão" "events $e0->$(ev_total) $(events) version=$(vname "$LAB_T")"
+  fi
+
+  if lat=$(wait_expiry); then
+    l2=$(wait_for 60 not is_placeholder "$LAB_T")
+    rules=$(iptables -w -S rg_web 2>/dev/null | grep -c '^-A ')
+    ctl=x; [ -n "$CURL" ] && ctl=$(https_probe "$TEST_DOMAIN")
+    r=$(lab_install 0 "$HERE/lab-target.apk")
+    ok=no; printf '%s' "$r" | grep -q '^Success' && ! suspended 0 "$LAB_T" && ! is_placeholder "$LAB_T" && ok=yes
+    result B1-02 "$( [ $ok = yes ] && echo PASS || echo FAIL)" "$lat" "expiração: placeholder removido, alvo instalável e livre" "placeholder_removed=+${l2}ms reinstall=$r"
+    if [ -z "$CURL" ]; then result B3-02 SKIP 0 "web liberada na expiração" "curl ausente" "pré-condição"
+    else result B3-02 "$( [ "$rules" = 0 ] && [ "$ctl" = 0 ] && echo PASS || echo FAIL)" "$lat" "regras removidas e $TEST_DOMAIN acessível" "rg_web_rules=$rules exit=$ctl"; fi
+  else
+    result B1-02 FAIL "$lat" "READY após o prazo" "flow=$(flow)"
+  fi
+}
+
+multipart() {
+  cp "$HERE/lab-target.apk" "$WORK/s.apk"; sz=$(wc -c < "$WORK/s.apk")
+  sid=$(pm install-create --user 0 -S "$sz" </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
+  if [ -n "$sid" ]; then
+    w=$(pm install-write -S "$sz" "$sid" base.apk "$WORK/s.apk" </dev/null 2>&1 | tr -d '\r' | tail -1)
+    c=$(pm install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tail -1)
+    if is_placeholder "$LAB_T" && ! printf '%s' "$c" | grep -q '^Success'; then
+      result B2-03 PASS 0 "instalação por sessão (multipart) recusada" "write=$w commit=$c"
+    else
+      result B2-03 FAIL 0 "instalação por sessão (multipart) recusada" "write=$w commit=$c version=$(vname "$LAB_T")"
+    fi
+  else
+    result B2-03 INCONCLUSIVE 0 "sessão de instalação criada" "install-create failed"
+  fi
+}
+
+# R2: pacote com o marcador mas outra assinatura nunca é removido; é tratado como app real.
+reg2() {
+  baseline
+  if [ ! -f "$HERE/lab-impostor.apk" ]; then result PH-ID SKIP 0 "fixture impostora" "ausente" "pré-condição"; return; fi
+  r=$(lab_install 0 "$HERE/lab-impostor.apk")
+  is_placeholder "$LAB_T" || { result PH-ID FAIL 0 "impostora instalada" "install=$r" "pré-condição"; return; }
+  start_test 2
+  lat=$(wait_for 30 suspended 0 "$LAB_T"); sus=$?
+  sleep 3; ph=$(compact | grep -o '"placeholders":\[[^]]*\]' | grep -c "$LAB_T")
+  lat2=$(wait_expiry); sleep 3
+  still=no; installed 0 "$LAB_T" && is_placeholder "$LAB_T" && still=yes
+  free=no; ! suspended 0 "$LAB_T" && free=yes
+  if [ $sus = 0 ] && [ "$ph" = 0 ] && [ $still = yes ] && [ $free = yes ]; then
+    result PH-ID PASS "$lat" "marcador sem certificado próprio: suspenso como app real, nunca removido" "suspended_in_session=yes listed_as_ours=0 installed_after=yes free_after=yes"
+  else
+    result PH-ID FAIL "$lat" "marcador sem certificado próprio: suspenso como app real, nunca removido" "suspended_rc=$sus listed_as_ours=$ph installed_after=$still free_after=$free expiry=${lat2}ms"
+  fi
+  lab_uninstall "$LAB_T"
+}
+
+# R3: perfil secundário, se estiver em execução (ex.: Pasta Segura desbloqueada antes do teste).
+reg3() { stage3; }
+
+# ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
+play() {
+  pkg=""
+  for p in com.google.android.apps.translate com.google.android.keep com.google.android.apps.fitness com.google.android.apps.authenticator2; do
+    n=0; for u in $(users); do installed "$u" "$p" && n=$((n + 1)); done
+    [ $n = 0 ] && { pkg=$p; break; }
+  done
+  [ -n "$pkg" ] || { result B2-02 SKIP 0 "app de teste da Play ausente do aparelho" "todos instalados" "pré-condição"; return; }
+  CUR=$RES
+  start_test 5 "$pkg"
+  wait_for 30 is_placeholder "$pkg" >/dev/null || { result B2-02 FAIL 0 "placeholder para $pkg" "version=$(vname "$pkg")"; return; }
+  am start -a android.intent.action.VIEW -d "market://details?id=$pkg" </dev/null >/dev/null 2>&1
+  echo "Play Store aberta em um app Google de teste (sem relação com o catálogo)."
+  echo "Se aparecer 'Instalar', toque nele. Observe o botão e pressione Enter."
+  echo "Digite: 1 = mostrou Instalar/Atualizar  2 = mostrou Desinstalar/Abrir/indisponível  3 = outro"
+  read -r ans
+  sessions=$(dumpsys package </dev/null 2>/dev/null | grep -c "appPackageName=$pkg")
+  sleep 20
+  sessions2=$(dumpsys package </dev/null 2>/dev/null | grep -c "appPackageName=$pkg")
+  result B2-02 INCONCLUSIVE 0 "investigação: a loja inicia download com placeholder presente?" \
+    "ui_answer=$ans install_sessions=$sessions->$sessions2 version_after=$(vname "$pkg")" "observação; não é critério de aprovação"
+  input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
+  wait_expiry >/dev/null
+  wait_for 60 not is_placeholder "$pkg" >/dev/null
+  result B2-02-restore "$(is_placeholder "$pkg" && echo FAIL || echo PASS)" 0 "placeholder do app de teste removido" "version=$(vname "$pkg")"
+}
+
 # ---------- evidência de catálogo (somente leitura, rede) ----------
 catalog() {
   c=""; for x in /data/data/com.termux/files/usr/bin/curl curl; do command -v "$x" >/dev/null 2>&1 && { c=$x; break; }; done
@@ -301,10 +471,28 @@ catalog() {
   if [ -z "$c" ]; then result CAT SKIP 0 "listagem oficial na Play Store" "curl ausente" "pré-condição"; return 0; fi
   while read -r p; do
     [ -n "$p" ] || continue
-    code=$("$c" -s -o /dev/null -w '%{http_code}' --max-time 15 "https://play.google.com/store/apps/details?id=$p&hl=en" </dev/null)
+    code=$("$c" -s -o "$WORK/play.html" -w '%{http_code}' --max-time 15 "https://play.google.com/store/apps/details?id=$p&hl=en" </dev/null)
+    title=$(sed -n 's:.*<title[^>]*>\([^<]*\)</title>.*:\1:p' "$WORK/play.html" | head -1 | sed 's/ - Apps on Google Play//')
+    dev=$(grep -o 'store/apps/dev[a-z]*?id=[^"&]*' "$WORK/play.html" | head -1 | sed 's/.*id=//')
+    hosts=$(grep -o 'https://[a-z0-9.-]*' "$WORK/play.html" | sed 's,https://,,' | grep -vE '(google|gstatic|youtube|ggpht|googleapis|googleusercontent|doubleclick|android)\.' | sort -u | head -8 | tr '\n' ' ')
+    rm -f "$WORK/play.html"
     inst=0; for u in $(users); do installed "$u" "$p" && inst=$((inst + 1)); done
-    printf 'catalog\t%s\tplay_http=%s installed_users=%s\n' "$p" "$code" "$inst" >> "$WORK/pre.tsv"
+    printf 'catalog\t%s\tplay_http=%s title=%s developer=%s hosts=%s installed_users=%s\n' "$p" "$code" "$title" "$dev" "$hosts" "$inst" >> "$WORK/pre.tsv"
   done < "$HERE/catalog-packages.txt"
+}
+
+# Casos esperados por modo: os não alcançados aparecem explicitamente.
+expected() {
+  case "$MODE" in
+    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-03 B1-02 B3-02 PH-ID B1-06" ;;
+    run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore" ;;
+  esac
+}
+unreached() {
+  for id in $(expected); do
+    cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | cut -f1 | grep -qE "^$id(\$|-u[0-9]|-restore)" ||
+      result "$id" SKIP 0 "-" "não alcançado" "etapa anterior falhou ou foi interrompida antes deste caso"
+  done
 }
 
 skips() {
@@ -334,29 +522,31 @@ cleanup() {
 }
 
 main() {
-  mode=${1:-run}
+  mode=${1:-regress}
   mkdir -p "$WORK"
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run) ;;
-    *) echo "uso: $0 [run|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|play) MODE=$mode ;;
+    *) echo "uso: $0 [regress|run|play|preflight|cleanup]" >&2; return 64 ;;
   esac
   preflight; pre=$?
   if [ $pre -ne 0 ]; then report; return $pre; fi
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
   prepare
+  if [ "$MODE" = play ]; then play; cleanup; report; return; fi
   catalog
-  for st in 1 2 3 4; do
-    if [ -f "$WORK/stage$st.done" ]; then log "etapa $st já concluída"; continue; fi
+  if [ "$MODE" = regress ]; then stages="reg1 reg2 reg3"; else stages="stage1 stage2 stage3 stage4"; fi
+  for st in $stages; do
+    if [ -f "$WORK/stage-$st.done" ]; then log "etapa $st já concluída"; continue; fi
     real_session && { log "sessão real detectada; interrompendo"; break; }
     # Checkpoint: resultados da etapa ficam à parte até ela terminar; se interrompida, é refeita
     # do zero (baseline remove só as fixtures e aguarda a sessão de teste da suíte expirar).
-    CUR=$WORK/stage$st.tsv; : > "$CUR"
-    log "etapa $st"; "stage$st"
-    cat "$CUR" >> "$RES"; rm -f "$CUR"; CUR=$RES; touch "$WORK/stage$st.done"; report
+    CUR=$WORK/stage-$st.tsv; : > "$CUR"
+    log "etapa $st"; "$st"
+    cat "$CUR" >> "$RES"; rm -f "$CUR"; CUR=$RES; touch "$WORK/stage-$st.done"; report
   done
-  skips; cleanup; report
+  unreached; [ "$MODE" = run ] && skips; cleanup; report
   rm -f "$WORK"/stage*.done "$RES.prev"; mv "$RES" "$RES.prev" # próxima execução recomeça; relatório final já salvo
 }
 

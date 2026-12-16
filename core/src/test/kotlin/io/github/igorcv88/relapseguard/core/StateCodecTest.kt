@@ -21,6 +21,7 @@ class StateCodecTest {
             pendingPolicy = store.pending,
             testTargets = mapOf("id-00000002" to "com.example.test"),
             placeholders = setOf("com.example.ph"),
+            testDomains = mapOf("s1" to "example.org"),
         )
         assertEquals(state, StateCodec.decode(StateCodec.encode(state)))
     }
