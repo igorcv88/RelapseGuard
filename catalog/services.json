@@ -1,0 +1,367 @@
+{
+  "catalog_version": 1,
+  "revised_on": "2026-12-16",
+  "_comment": "Semente. Todo identificador e candidate: nao verificado, nunca aplicado. Promover a official (fonte + data) ou observed_local (aparelho autorizado) antes de usar.",
+  "services": [
+    {
+      "id": "instagram",
+      "category": "instagram",
+      "packages": [
+        {
+          "id": "com.instagram.android",
+          "evidence": "candidate"
+        },
+        {
+          "id": "com.instagram.lite",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "instagram.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "cdninstagram.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "ig.me",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "instagr.am",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "grindr",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.grindrapp.android",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "grindr.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "scruff",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.appspot.scruffapp",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "scruff.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "hornet",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.hornet.android",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "hornet.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "hornetapp.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "tinder",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.tinder",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "tinder.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        },
+        {
+          "host": "gotinder.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "bumble",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.bumble.app",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "bumble.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "badoo",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.badoo.mobile",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "badoo.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "hinge",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "co.hinge.app",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "hinge.co",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "happn",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.ftw_and_co.happn",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "happn.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "feeld",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "co.feeld",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "feeld.co",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "okcupid",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.okcupid.okcupid",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "okcupid.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "her",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.weareher.her",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "weareher.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "taimi",
+      "category": "dating",
+      "packages": [],
+      "domains": [
+        {
+          "host": "taimi.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    },
+    {
+      "id": "plenty_of_fish",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.pof.android",
+          "evidence": "candidate"
+        }
+      ],
+      "domains": [
+        {
+          "host": "pof.com",
+          "evidence": "candidate",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [],
+      "verified_on": ""
+    }
+  ]
+}

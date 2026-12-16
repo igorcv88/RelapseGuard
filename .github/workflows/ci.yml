@@ -1,0 +1,35 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: relapseguard-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core tests, Detekt and device scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: gradle/actions/setup-gradle@v4
+      - name: JVM tests (session, policy, protocol, catalog) and Detekt
+        run: ./gradlew --no-daemon test detekt
+      - name: Shellcheck device scripts
+        run: shellcheck -s sh device/android/*.sh
+      - name: Catalog package list
+        run: python3 -I device/android/catalog-packages.py catalog/services.json > /dev/null
