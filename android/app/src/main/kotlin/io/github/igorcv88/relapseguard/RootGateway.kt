@@ -2,68 +2,113 @@ package io.github.igorcv88.relapseguard
 
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PmOutput
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
  * Helper KernelSU com operações tipadas. Não existe API de shell genérico: cada método monta
- * um comando fixo e os únicos parâmetros variáveis são [PackageTarget] (validado por regex no
- * construtor) e ids numéricos. Nada aqui lê ou registra conteúdo de apps.
+ * um comando fixo e os únicos parâmetros variáveis são package IDs validados por regex, ids
+ * numéricos e arquivos do próprio app. Nada aqui lê ou registra conteúdo de apps.
  */
 class RootGateway(private val ownPackage: String) {
     class RootUnavailable(msg: String, cause: Throwable? = null) : Exception(msg, cause)
+
+    /**
+     * Resultado de observação. [suspended] e [versionNames] só contêm pacotes lidos até o fim
+     * (marcador final presente); [inconclusive] lista os que não puderam ser confirmados.
+     */
+    data class Observation(
+        val suspended: Map<PackageTarget, Boolean>,
+        val versionNames: Map<String, String?>,
+        val inconclusive: Set<String>,
+    )
 
     /** Usuário Android -> pacotes instalados. Uma chamada para todos os usuários. */
     fun inventory(): Map<Int, Set<String>> {
         val out = run(
             "for u in \$(pm list users | sed -n 's/.*UserInfo{\\([0-9]*\\):.*/\\1/p'); do " +
-                "echo \"@@user \$u\"; cmd package list packages --user \"\$u\"; done",
+                "echo \"@@user \$u\"; cmd package list packages --user \"\$u\" && echo \"@@ok \$u\"; done",
         )
         val result = LinkedHashMap<Int, MutableSet<String>>()
+        val complete = HashSet<Int>()
         var current: MutableSet<String>? = null
         for (line in out.lineSequence()) {
-            if (line.startsWith("@@user ")) {
-                current = result.getOrPut(line.removePrefix("@@user ").trim().toInt()) { mutableSetOf() }
-            } else {
-                current?.addAll(PmOutput.packages(line))
+            when {
+                line.startsWith("@@user ") -> current = result.getOrPut(line.removePrefix("@@user ").trim().toInt()) { mutableSetOf() }
+                line.startsWith("@@ok ") -> complete += line.removePrefix("@@ok ").trim().toInt()
+                else -> current?.addAll(PmOutput.packages(line))
             }
         }
         if (result.isEmpty()) throw RootUnavailable("no users listed")
-        return result
+        // Perfil cuja listagem falhou (ex.: indisponível) fica fora; não é tratado como vazio.
+        return result.filterKeys { it in complete }
     }
 
-    /** Estado real de suspensão. Alvos ausentes do dumpsys são observados como não suspensos. */
-    fun observe(targets: Set<PackageTarget>): Map<PackageTarget, Boolean> {
-        if (targets.isEmpty()) return emptyMap()
-        val pkgs = targets.map { it.packageName }.toSortedSet()
-        val out = run(pkgs.joinToString("; ") { "echo '@@pkg $it'; dumpsys package $it | grep -E '^ +User [0-9]+:'" })
+    fun observe(targets: Set<PackageTarget>, extraPackages: Set<String> = emptySet()): Observation {
+        val pkgs = (targets.map { it.packageName } + extraPackages).toSortedSet()
+        if (pkgs.isEmpty()) return Observation(emptyMap(), emptyMap(), emptySet())
+        pkgs.forEach { require(PackageTarget.PACKAGE.matches(it)) }
+        val out = run(
+            pkgs.joinToString("; ") {
+                "echo '@@pkg $it'; { dumpsys package $it || echo '@@fail'; } | grep -E '^( +(User [0-9]+:|versionName=)|@@fail)'; echo '@@end $it'"
+            },
+        )
         val byPkg = HashMap<String, StringBuilder>()
-        var current: StringBuilder? = null
+        val ended = HashSet<String>()
+        val failed = HashSet<String>()
+        var currentPkg: String? = null
         for (line in out.lineSequence()) {
-            if (line.startsWith("@@pkg ")) {
-                current = byPkg.getOrPut(line.removePrefix("@@pkg ").trim()) { StringBuilder() }
-            } else {
-                current?.appendLine(line)
+            val pkg = currentPkg
+            when {
+                line.startsWith("@@pkg ") -> currentPkg = line.removePrefix("@@pkg ").trim().also { byPkg[it] = StringBuilder() }
+                line.startsWith("@@end ") -> {
+                    ended += line.removePrefix("@@end ").trim()
+                    currentPkg = null
+                }
+                pkg == null -> Unit
+                line.startsWith("@@fail") -> failed += pkg
+                else -> byPkg.getValue(pkg).appendLine(line)
             }
         }
-        // Sem o marcador do pacote a leitura falhou: o alvo fica fora do resultado (não observado).
-        return targets.filter { byPkg.containsKey(it.packageName) }.associateWith { t ->
+        val ok = pkgs.filter { it in ended && it !in failed }.toSet()
+        // Pacote sem linha do usuário foi lido e não está instalado nele: observado como livre.
+        val suspended = targets.filter { it.packageName in ok }.associateWith { t ->
             PmOutput.userStates(byPkg.getValue(t.packageName).toString())[t.userId]?.let { it.installed && it.suspended } ?: false
         }
+        val names = ok.associateWith { PmOutput.versionName(byPkg.getValue(it).toString()) }
+        return Observation(suspended, names, pkgs - ok)
     }
 
     fun suspend(targets: Set<PackageTarget>) = setSuspended(targets, true)
 
     fun unsuspend(targets: Set<PackageTarget>) = setSuspended(targets, false)
 
+    /** Instala um placeholder assinado pelo app para todos os usuários. */
+    fun installPlaceholder(apk: File, packageName: String): Boolean {
+        require(PackageTarget.PACKAGE.matches(packageName) && packageName != ownPackage)
+        require(apk.canonicalPath.contains("/$ownPackage/") && apk.name.matches(Regex("^ph-[A-Za-z0-9_.]+\\.apk$")))
+        val tmp = "/data/local/tmp/rg-${apk.name}"
+        val out = run("cat '${apk.canonicalPath}' > '$tmp' && chmod 644 '$tmp' && cmd package install --user all '$tmp'; rm -f '$tmp'")
+        return out.lineSequence().any { it.trim() == "Success" }
+    }
+
+    /** Remove um pacote somente se o versionName observado for o marcador do placeholder. */
+    fun removePlaceholder(packageName: String, marker: String): Boolean {
+        require(PackageTarget.PACKAGE.matches(packageName) && packageName != ownPackage)
+        val out = run(
+            "if dumpsys package $packageName | grep -qE '^ +versionName=$marker\$'; then cmd package uninstall $packageName; fi",
+        )
+        return out.lineSequence().any { it.trim() == "Success" }
+    }
+
     /** Permite alarmes exatos para expiração pontual. Afeta só este app. */
     fun allowExactAlarms() {
         run("appops set $ownPackage SCHEDULE_EXACT_ALARM allow")
     }
 
-    fun isRoot(): Boolean = try {
-        run("id -u").trim() == "0"
-    } catch (_: RootUnavailable) {
-        false
+    /** Permissão de desenvolvimento que deixa o watchdog receber eventos de pacotes de todos os perfis. */
+    fun grantCrossUserEvents() {
+        run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")
     }
 
     private fun setSuspended(targets: Set<PackageTarget>, suspended: Boolean) {
@@ -92,6 +137,6 @@ class RootGateway(private val ownPackage: String) {
     }
 
     private companion object {
-        const val TIMEOUT_S = 30L
+        const val TIMEOUT_S = 60L
     }
 }

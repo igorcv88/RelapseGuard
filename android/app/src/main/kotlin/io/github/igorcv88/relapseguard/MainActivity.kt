@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
             CoverageCard(snap)
             PolicyCard(snap, enforcer, onRequestPermanent = { confirmPermanent = true })
             if (snap.flow !is FlowStatus.Locked) TestCard(enforcer)
-            SystemCard(enforcer)
+            SystemCard(snap, enforcer)
         }
 
         if (confirmStart) {
@@ -159,6 +159,12 @@ class MainActivity : ComponentActivity() {
             snap.targets.entries.sortedWith(compareBy({ it.key.userId }, { it.key.packageName })).forEach { (t, st) ->
                 Text("usuário ${t.userId} · ${t.packageName} · ${target(st)}", style = MaterialTheme.typography.bodySmall)
             }
+            if (snap.placeholders.isNotEmpty()) {
+                Text("Instalação bloqueada por placeholder: ${snap.placeholders.sorted().joinToString()}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (snap.inconclusive.isNotEmpty()) {
+                Text("Leitura inconclusiva (nova tentativa agendada): ${snap.inconclusive.sorted().joinToString()}", style = MaterialTheme.typography.bodySmall)
+            }
             if (snap.catalogPending > 0) {
                 Text("Catálogo: ${snap.catalogPending} identificadores não verificados; apps só entram quando instalados com o ID exato.",
                     style = MaterialTheme.typography.bodySmall)
@@ -219,7 +225,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SystemCard(enforcer: Enforcer) = Card {
+    private fun SystemCard(snap: Snapshot, enforcer: Enforcer) = Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Sistema", style = MaterialTheme.typography.titleMedium)
             val pm = getSystemService(PowerManager::class.java)
@@ -229,6 +235,9 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Permitir execução do watchdog em segundo plano") }
             }
             OutlinedButton(onClick = { enforcer.allowExactAlarmsAsync() }) { Text("Permitir expiração pontual (alarme exato via root)") }
+            if (!WatchdogService.crossUser(this@MainActivity)) {
+                OutlinedButton(onClick = { enforcer.grantCrossUserEventsAsync() }) { Text("Receber eventos de todos os perfis (via root)") }
+            }
             OutlinedButton(onClick = { enforcer.reconcileAsync("ui-manual") }) { Text("Verificar agora") }
         }
     }
@@ -248,6 +257,7 @@ class MainActivity : ComponentActivity() {
         CoverageStatus.OFFLINE -> "offline"
         CoverageStatus.DEGRADED -> "parcial"
         CoverageStatus.NOT_SUPPORTED -> "não implementado"
+        CoverageStatus.NO_TARGETS -> "sem alvos instalados"
     }
 
     private fun target(s: TargetState) = when (s) {

@@ -24,7 +24,7 @@ object Scheduler {
         )
         val delay = when {
             flow is FlowStatus.Locked -> minOf(flow.remainingMs + 1_000, CHECK_MS)
-            flow.blocked.isNotEmpty() -> CHECK_MS * 4 // bloqueio permanente de relacionamento: verificação rara
+            flow.blocked.isNotEmpty() -> CHECK_MS // bloqueio permanente: mesmo fallback de 15 min
             pendingWork -> RETRY_MS
             else -> {
                 am.cancel(pi)

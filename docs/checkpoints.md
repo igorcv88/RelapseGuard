@@ -1,5 +1,47 @@
 # Checkpoints
 
+## B1.1 + B2 — 16/12/2026 · watchdog, perfis e barreira de instalação
+
+**Feito.**
+
+*B1.1*
+- O watchdog roda fora da UI sempre que há restrição: sessão `LOCKED`, bloqueio permanente da política ou placeholders instalados. Antes, rodava só em `LOCKED`.
+- Reinício `START_STICKY` com intent nula agora reconcilia.
+- Novos eventos: `PACKAGE_REMOVED` e `PACKAGE_FULLY_REMOVED`.
+- Política permanente: fallback de 15 min, antes 60.
+- Observação marcada por pacote (`@@pkg`/`@@end`/`@@fail`):
+  - pacote lido sem linha do usuário = ausente, tratado como livre;
+  - leitura falha ou truncada = **inconclusiva**: não age, não resolve o ledger e marca cobertura `DEGRADED`.
+- O inventário exclui perfis cuja listagem falhou, em vez de tratá-los como vazios.
+- Perfis: com `INTERACT_ACROSS_USERS` concedida via root, o watchdog recebe eventos de todos os usuários. `registerReceiverAsUser(UserHandle.ALL)` é chamado por reflexão por não estar no SDK público. Se falhar, volta ao usuário 0 + alarme. O status informa o que está ativo.
+- `status.json` sanitizado (DE) após cada reconciliação: fluxo, restante, cobertura, alvos, placeholders e latência.
+- `HarnessReceiver` não exportado: só root alcança, e só inicia um teste curto ou reconcilia.
+
+*B2*
+- Placeholder de instalação: APK inerte com o package ID do alvo e versionCode `2^31−1`, assinado por uma chave AndroidKeyStore própria do aparelho e instalado em todos os perfis. O Package Manager recusa o app real **antes do commit** (assinatura incompatível/downgrade), seja por loja, APK local, split ou sessão.
+  - Aplicado só a IDs `official`/`observed_local` e ao pacote de teste. Hoje o catálogo é todo `candidate`, logo instalação = `DEGRADED` para categorias reais.
+  - Intenção persistida antes de instalar ou remover.
+  - Remoção só quando o `versionName` é o marcador.
+- Download, instalação e execução são separados:
+  - download não é observável (`NOT_SUPPORTED`);
+  - instalação vem do placeholder;
+  - execução vem da suspensão, que também cobre o app já instalado ou instalado em outro perfil.
+- Fixtures sintéticas `android/fixture` (`lab.target`, `lab.control`) e harness `device/android/rg-harness.sh` com relatório JSON único. Roteiro: `docs/physical-testing.md`.
+
+**Decisões.**
+- Placeholder em vez de hook no instalador: não exige LSPosed nem alterações de sistema, é reversível e visível, e falha fechado no PM.
+- Sem bloqueio global de loja ou instalador. Apps não alvo instalam e atualizam normalmente (B2-04).
+- Verificação de IDs do catálogo: o harness registra o HTTP da página pública da Play Store por ID e a presença local. A promoção de `candidate` exige essa evidência.
+
+**Testes.** `:core:test` com o placeholder assinado e verificado por `ApkVerifier` e os planejadores. Detekt, compilação do app e fixtures. `shellcheck` e simulação do preflight e relatório do harness com stubs.
+
+**Não validado.** Tudo no aparelho, em especial:
+- assinatura apksig com chave AndroidKeyStore;
+- `cmd package install --user all` do placeholder;
+- recusa de reinstalação;
+- `registerReceiverAsUser` sob a política de API oculta do Android 17;
+- reinício do FGS após término forçado.
+
 ## B1 — 16/12/2026 · MVP Android de bloqueio manual privilegiado
 
 **Evidência física recebida** (inventário e teste do usuário; arquivos fora do Git). SM-S938B, Android 17/API 37, One UI 9, build CP2A.260605.016, KernelSU 3.3.0 (UAPI 2), LSPosed 2.2.1, bootloader bloqueado, verified boot green, SELinux enforcing. `cmd package suspend/unsuspend` como root (`u:r:ksu:s0`) suspendeu e restaurou um app de teste, e o sistema exibiu "App isn't available … managed by root". Usuários 0 e 150. Instagram presente só no usuário 0.

@@ -6,5 +6,6 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "RelapseGuard"
-include(":core", ":app")
+include(":core", ":app", ":fixture")
 project(":app").projectDir = file("android/app")
+project(":fixture").projectDir = file("android/fixture")

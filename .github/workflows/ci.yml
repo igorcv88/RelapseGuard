@@ -45,7 +45,7 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           fi
       - name: Core tests, Detekt, Android lint and release APK
-        run: ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease
+        run: ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug
       # APK temporário para validação física, assinado fora do Gradle com a chave do repositório.
       # Sem fallback: segredo ausente, certificado divergente ou certificado de debug falham o job.
       - name: Sign and verify APK
@@ -56,6 +56,18 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: bash .github/scripts/build-signed-apk.sh
+      # Fixtures sintéticas e harness físico no mesmo artefato: um único download para o aparelho.
+      - name: Package physical harness
+        if: github.repository == 'igorcv88/RelapseGuard'
+        run: |
+          set -euo pipefail
+          cp android/fixture/build/outputs/apk/target/debug/fixture-target-debug.apk dist/lab-target.apk
+          cp android/fixture/build/outputs/apk/control/debug/fixture-control-debug.apk dist/lab-control.apk
+          cp device/android/rg-harness.sh dist/
+          cp docs/physical-testing.md dist/ROTEIRO.md
+          python3 -I device/android/catalog-packages.py catalog/services.json > dist/catalog-packages.txt
+          (cd dist && sha256sum lab-target.apk lab-control.apk rg-harness.sh > harness.sha256)
+          ls -l dist
       - uses: actions/upload-artifact@v4
         if: github.repository == 'igorcv88/RelapseGuard'
         with:

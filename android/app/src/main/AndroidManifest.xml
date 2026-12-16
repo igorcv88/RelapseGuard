@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -7,6 +8,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Permissão de desenvolvimento concedida via root (pm grant): eventos de pacotes de todos os perfis. -->
+    <uses-permission
+        android:name="android.permission.INTERACT_ACROSS_USERS"
+        tools:ignore="ProtectedPermissions" />
     <!-- Sem QUERY_ALL_PACKAGES: inventário e estado de pacotes vêm do helper root. -->
 
     <application
@@ -47,6 +52,11 @@
         <receiver
             android:name=".AlarmReceiver"
             android:directBootAware="true"
+            android:exported="false" />
+
+        <!-- Gatilhos do harness físico. Não exportado: só root (am broadcast -n) ou o próprio app alcançam. -->
+        <receiver
+            android:name=".HarnessReceiver"
             android:exported="false" />
     </application>
 </manifest>

@@ -9,25 +9,29 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
+import android.os.Parcel
+import android.os.UserHandle
 import android.os.Looper
 import android.util.Log
 import io.github.igorcv88.relapseguard.core.FlowStatus
 
 /**
- * PolicyWatchdog orientado a eventos. Só roda durante uma sessão LOCKED. Reage à liberação de
- * pacotes e a instalações/atualizações, reconciliando com debounce. Sem wakelock e sem polling:
- * o fallback periódico é o alarme do [Scheduler]. A notificação mostra a contagem regressiva
- * pelo cronômetro do sistema, sem atualizações do app.
+ * PolicyWatchdog orientado a eventos, independente da UI. Roda enquanto houver restrição:
+ * sessão LOCKED, bloqueio permanente (política) ou placeholders instalados. Reage a liberação,
+ * instalação, substituição, alteração e remoção de pacotes, reconciliando com debounce. Sem
+ * wakelock e sem polling: o fallback periódico é o alarme do [Scheduler].
  *
- * Limitação: broadcasts de pacotes chegam só para o usuário Android em que o app roda (0).
- * Divergências no usuário 150 são corrigidas pelo alarme periódico.
+ * Perfis: com INTERACT_ACROSS_USERS concedida via root, recebe eventos de todos os usuários
+ * (inclusive 150). Sem ela, só do usuário 0, e o alarme cobre os demais.
  */
 class WatchdogService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val reconcile = Runnable { Enforcer.get(this).reconcileAsync("watchdog") }
+    private var registered = false
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             handler.removeCallbacks(reconcile)
@@ -39,53 +43,91 @@ class WatchdogService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        registerReceiver(receiver, IntentFilter(Intent.ACTION_PACKAGES_UNSUSPENDED), RECEIVER_EXPORTED)
-        registerReceiver(
-            receiver,
-            IntentFilter().apply {
-                addAction(Intent.ACTION_PACKAGE_ADDED)
-                addAction(Intent.ACTION_PACKAGE_REPLACED)
-                addAction(Intent.ACTION_PACKAGE_CHANGED)
-                addDataScheme("package")
-            },
-            RECEIVER_EXPORTED,
+        val unsuspended = IntentFilter(Intent.ACTION_PACKAGES_UNSUSPENDED)
+        val packages = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
+            addDataScheme("package")
+        }
+        // Os dois filtros vão para o mesmo receptor; uma falha parcial desfaz tudo e usa o registro comum.
+        allUsersActive = crossUser(this) && registerAllUsers(unsuspended) && registerAllUsers(packages)
+        if (!allUsersActive) {
+            runCatching { unregisterReceiver(receiver) }
+            registerReceiver(receiver, unsuspended, RECEIVER_EXPORTED)
+            registerReceiver(receiver, packages, RECEIVER_EXPORTED)
+        }
+        registered = true
+    }
+
+    /**
+     * `registerReceiverAsUser(…, UserHandle.ALL, …)` não faz parte do SDK público; é chamado por
+     * reflexão e só funciona com INTERACT_ACROSS_USERS. Qualquer falha cai no registro comum.
+     */
+    private fun registerAllUsers(filter: IntentFilter): Boolean = try {
+        val all = Parcel.obtain().run {
+            writeInt(USER_ALL)
+            setDataPosition(0)
+            UserHandle.readFromParcel(this).also { recycle() }
+        }
+        val m = Context::class.java.getMethod(
+            "registerReceiverAsUser",
+            BroadcastReceiver::class.java, UserHandle::class.java, IntentFilter::class.java,
+            String::class.java, Handler::class.java, Int::class.javaPrimitiveType,
         )
+        m.invoke(this, receiver, all, filter, null, null, RECEIVER_EXPORTED)
+        true
+    } catch (e: ReflectiveOperationException) {
+        Log.w("RelapseGuard", "all-users receiver unavailable: ${e.javaClass.simpleName}")
+        false
+    } catch (e: SecurityException) {
+        Log.w("RelapseGuard", "all-users receiver denied: ${e.javaClass.simpleName}")
+        false
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val mode = intent?.getStringExtra(EXTRA_MODE)
         val remaining = intent?.getLongExtra(EXTRA_REMAINING, 0L) ?: 0L
         val test = intent?.getStringExtra(EXTRA_TEST)
         try {
-            startForeground(NOTIFICATION_ID, notification(remaining, test), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(NOTIFICATION_ID, notification(mode, remaining, test), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } catch (e: IllegalStateException) {
             // Início em segundo plano negado pelo sistema: o alarme periódico continua cobrindo.
             Log.w("RelapseGuard", "watchdog not started: ${e.javaClass.simpleName}")
             stopSelf()
+            return START_NOT_STICKY
         }
+        // Reinício pelo sistema (START_STICKY entrega intent nula): reconcilia para recalcular o modo.
+        if (intent == null) Enforcer.get(this).reconcileAsync("watchdog-restart")
         return START_STICKY
     }
 
     override fun onDestroy() {
-        unregisterReceiver(receiver)
+        if (registered) unregisterReceiver(receiver)
+        allUsersActive = false
         handler.removeCallbacks(reconcile)
         super.onDestroy()
     }
 
-    private fun notification(remainingMs: Long, test: String?): Notification {
+    private fun notification(mode: String?, remainingMs: Long, test: String?): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Proteção ativa", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle(if (test != null) "RelapseGuard · teste" else "RelapseGuard · proteção ativa")
-            .setContentText(if (test != null) "App de teste suspenso" else "Instagram e serviços de relacionamento bloqueados")
-            .setWhen(System.currentTimeMillis() + remainingMs)
-            .setShowWhen(true)
-            .setUsesChronometer(true)
-            .setChronometerCountDown(true)
             .setOngoing(true)
             .setContentIntent(open)
-            .build()
+        when {
+            mode == MODE_SESSION && test != null -> b.setContentTitle("RelapseGuard · teste").setContentText("App de teste restrito")
+            mode == MODE_SESSION -> b.setContentTitle("RelapseGuard · proteção ativa").setContentText("Serviços bloqueados até o fim da sessão")
+            else -> b.setContentTitle("RelapseGuard · bloqueio permanente").setContentText("Restrições da política mantidas")
+        }
+        if (mode == MODE_SESSION) {
+            b.setWhen(System.currentTimeMillis() + remainingMs).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+        }
+        return b.build()
     }
 
     companion object {
@@ -94,19 +136,41 @@ class WatchdogService : Service() {
         private const val DEBOUNCE_MS = 1_500L
         private const val EXTRA_REMAINING = "remaining_ms"
         private const val EXTRA_TEST = "test"
+        private const val EXTRA_MODE = "mode"
+        private const val MODE_SESSION = "session"
+        private const val MODE_PERMANENT = "permanent"
+        private const val USER_ALL = -1
+        private const val INTERACT_ACROSS_USERS = "android.permission.INTERACT_ACROSS_USERS"
 
-        fun sync(context: Context, flow: FlowStatus, testPackage: String?) {
+        /** Verdadeiro quando o watchdog em execução recebe eventos de todos os perfis. */
+        @Volatile var allUsersActive = false
+            private set
+
+        fun crossUser(context: Context) = context.checkSelfPermission(INTERACT_ACROSS_USERS) == PackageManager.PERMISSION_GRANTED
+
+        fun sync(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean) {
             val intent = Intent(context, WatchdogService::class.java)
-            if (flow is FlowStatus.Locked) {
-                intent.putExtra(EXTRA_REMAINING, flow.remainingMs).putExtra(EXTRA_TEST, testPackage)
-                try {
-                    context.startForegroundService(intent)
-                } catch (e: IllegalStateException) {
-                    Log.w("RelapseGuard", "watchdog start denied: ${e.javaClass.simpleName}")
-                }
-            } else {
-                context.stopService(intent)
+            val mode = when {
+                flow is FlowStatus.Locked -> MODE_SESSION
+                flow.blocked.isNotEmpty() || placeholders -> MODE_PERMANENT
+                else -> null
             }
+            if (mode == null) {
+                context.stopService(intent)
+                return
+            }
+            intent.putExtra(EXTRA_MODE, mode).putExtra(EXTRA_TEST, testPackage)
+            if (flow is FlowStatus.Locked) intent.putExtra(EXTRA_REMAINING, flow.remainingMs)
+            try {
+                context.startForegroundService(intent)
+            } catch (e: IllegalStateException) {
+                Log.w("RelapseGuard", "watchdog start denied: ${e.javaClass.simpleName}")
+            }
+        }
+
+        /** Reinicia para registrar receptores com o novo alcance de perfis. */
+        fun restart(context: Context) {
+            context.stopService(Intent(context, WatchdogService::class.java))
         }
     }
 }

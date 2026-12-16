@@ -1,6 +1,7 @@
 package io.github.igorcv88.relapseguard
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import io.github.igorcv88.relapseguard.core.Capability
 import io.github.igorcv88.relapseguard.core.CatalogCodec
@@ -12,6 +13,8 @@ import io.github.igorcv88.relapseguard.core.FlowStatus
 import io.github.igorcv88.relapseguard.core.NeverSuspend
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PersistedState
+import io.github.igorcv88.relapseguard.core.Placeholder
+import io.github.igorcv88.relapseguard.core.PlaceholderPlanner
 import io.github.igorcv88.relapseguard.core.Policy
 import io.github.igorcv88.relapseguard.core.PolicyStore
 import io.github.igorcv88.relapseguard.core.ProposalResult
@@ -39,6 +42,11 @@ data class Snapshot(
     val lastReconcileWallMs: Long? = null,
     val message: String? = null,
     val catalogPending: Int = 0,
+    val placeholders: Set<String> = emptySet(),
+    val placeholderFailures: Set<String> = emptySet(),
+    val inconclusive: Set<String> = emptySet(),
+    val lastReconcileLatencyMs: Long? = null,
+    val crossUserEvents: Boolean = false,
 )
 
 /**
@@ -50,6 +58,7 @@ class Enforcer private constructor(private val app: Context) {
     private val repo = StateRepository(app)
     private val clock = DeviceClock(app)
     private val root = RootGateway(app.packageName)
+    private val placeholders = PlaceholderFactory(app)
     private val catalog: ServiceCatalog = app.assets.open("services.json").use { CatalogCodec.decode(it.reader().readText()) }
     private val _snapshot = MutableStateFlow(Snapshot(catalogPending = catalog.pendingVerification()))
     val snapshot: StateFlow<Snapshot> = _snapshot
@@ -121,6 +130,18 @@ class Enforcer private constructor(private val app: Context) {
         reconcile("exact-alarm")
     }
 
+    fun grantCrossUserEventsAsync() = worker.execute {
+        val msg = try {
+            root.grantCrossUserEvents()
+            "Eventos de todos os perfis habilitados"
+        } catch (e: RootGateway.RootUnavailable) {
+            "Root indisponível: ${e.message}"
+        }
+        publish(message = msg)
+        WatchdogService.restart(app)
+        reconcile("cross-user")
+    }
+
     private fun mutate(block: (PersistedState, io.github.igorcv88.relapseguard.core.Now) -> Pair<PersistedState, String>) {
         val (s, msg) = block(repo.load(), clock.now())
         repo.save(s)
@@ -131,8 +152,9 @@ class Enforcer private constructor(private val app: Context) {
         _snapshot.value = _snapshot.value.copy(message = message)
     }
 
-    @Suppress("LongMethod")
+    @Suppress("LongMethod", "CyclomaticComplexMethod")
     private fun reconcile(reason: String) {
+        val t0 = SystemClock.elapsedRealtime()
         val now = clock.now()
         var s = repo.load()
         val eng = engine(s)
@@ -149,33 +171,72 @@ class Enforcer private constructor(private val app: Context) {
             root.inventory()
         } catch (e: RootGateway.RootUnavailable) {
             Log.w(TAG, "reconcile($reason): root unavailable")
-            _snapshot.value = baseSnapshot(s, flow, testPkg, now.wallMs).copy(
-                root = false,
-                coverage = CoverageReport.unknown().with(Capability.EXECUTION, CoverageStatus.FAILED),
-                message = "Root indisponível: conceda acesso no KernelSU Manager (${e.message})",
+            finish(
+                s, flow, testPkg, now.wallMs, t0, reason,
+                baseSnapshot(s, flow, testPkg, now.wallMs).copy(
+                    root = false,
+                    coverage = CoverageReport.unknown().with(Capability.EXECUTION, CoverageStatus.FAILED),
+                    message = "Root indisponível: conceda acesso no KernelSU Manager (${e.message})",
+                ),
+                pendingWork = true,
             )
-            Scheduler.schedule(app, flow, s.ledger.tracked.isNotEmpty())
-            WatchdogService.sync(app, flow, testPkg)
             return
         }
 
-        val desired = desiredTargets(inventory, flow.blocked, testPkg)
-        val initial = observeOrNull(desired + s.ledger.tracked) ?: return failObserve(s, flow, testPkg, now.wallMs)
-        var ledger = s.ledger.resolve(initial.filterValues { it }.keys, initial.keys)
-        val plan = ReconcilePlanner.plan(desired, initial.filterValues { it }.keys, ledger, app.packageName)
+        // Placeholders desejados: só IDs verificados do catálogo (nunca candidatos) e o pacote de teste.
+        val wantedPh = catalog.enforceablePackages(flow.blocked).filter { NeverSuspend.allows(it, app.packageName) }.toSet() +
+            listOfNotNull(testPkg)
+        val installedAnywhere = inventory.values.flatten().toSet()
+        val candidates = desiredTargets(inventory, flow.blocked, testPkg)
+        val obs = observeOrNull(candidates + s.ledger.tracked, wantedPh + s.placeholders + (installedAnywhere intersect wantedPh))
+            ?: return failObserve(s, flow, testPkg, now.wallMs, t0, reason)
+        val phInstalled = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys
+        // Placeholder nunca é alvo de suspensão; inconclusivos não geram ação nem resolvem o ledger.
+        val desired = candidates.filter { it.packageName !in phInstalled && it.packageName !in obs.inconclusive }.toSet()
+        val seen = obs.suspended.keys
+        var ledger = s.ledger.resolve(obs.suspended.filterValues { it }.keys, seen)
+        val plan = ReconcilePlanner.plan(desired, obs.suspended.filterValues { it }.keys, ledger, app.packageName)
+            .let { p -> p.copy(toRestore = p.toRestore intersect seen, stale = p.stale intersect seen) }
 
-        var finalState = initial
+        var finalState = obs.suspended
         if (plan.toSuspend.isNotEmpty() || plan.toRestore.isNotEmpty() || plan.stale.isNotEmpty()) {
             ledger = ledger.beginSuspend(plan.toSuspend).beginRestore(plan.toRestore + plan.stale)
             repo.save(s.copy(ledger = ledger)) // intenção persistida antes da ação
             runCatching { root.suspend(plan.toSuspend) }.onFailure { Log.w(TAG, "suspend failed") }
             runCatching { root.unsuspend(plan.toRestore) }.onFailure { Log.w(TAG, "unsuspend failed") }
-            val after = observeOrNull(plan.toSuspend + plan.toRestore + plan.stale) ?: emptyMap()
+            val after = observeOrNull(plan.toSuspend + plan.toRestore + plan.stale)?.suspended ?: emptyMap()
             ledger = ledger.resolve(after.filterValues { it }.keys, after.keys)
-            finalState = initial + after
+            finalState = finalState + after
         }
         s = s.copy(ledger = ledger)
         repo.save(s)
+
+        // B2: placeholder para alvos verificados que não estão instalados de verdade em nenhum perfil.
+        val realInstalled = installedAnywhere - phInstalled
+        val phPlan = PlaceholderPlanner.plan(wantedPh - obs.inconclusive, realInstalled, phInstalled, s.placeholders)
+        val toRemove = phPlan.toRemove - obs.inconclusive
+        var phFinal = phInstalled
+        var phFailed = emptySet<String>()
+        if (phPlan.toInstall.isNotEmpty() || toRemove.isNotEmpty()) {
+            s = s.copy(placeholders = phPlan.ledgerWithIntent)
+            repo.save(s) // intenção persistida antes da ação
+            phPlan.toInstall.forEach { pkg ->
+                val ok = runCatching { root.installPlaceholder(placeholders.build(pkg), pkg) }.getOrDefault(false)
+                if (!ok) Log.w(TAG, "placeholder install failed")
+            }
+            toRemove.forEach { pkg -> runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) } }
+            val again = observeOrNull(emptySet(), phPlan.toInstall + toRemove)
+            if (again != null) {
+                val nowPh = again.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys
+                phFinal = (phFinal - (phPlan.toInstall + toRemove)) + nowPh
+                phFailed = phPlan.toInstall - nowPh
+            }
+            s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
+            repo.save(s)
+        } else if (s.placeholders != PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh)) {
+            s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
+            repo.save(s)
+        }
 
         val targets = (desired + plan.refused).associateWith { t ->
             when {
@@ -186,29 +247,54 @@ class Enforcer private constructor(private val app: Context) {
             }
         }
         val wanted = desired - plan.refused
+        val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
         val execution = when {
-            wanted.isEmpty() -> if (flow is FlowStatus.Locked || flow.blocked.isNotEmpty()) CoverageStatus.APPLIED else CoverageStatus.NOT_SUPPORTED
+            !active -> CoverageStatus.NOT_SUPPORTED
+            obs.inconclusive.isNotEmpty() -> CoverageStatus.DEGRADED
+            wanted.isEmpty() -> CoverageStatus.NO_TARGETS
             wanted.all { finalState[it] == true } -> CoverageStatus.APPLIED
             else -> CoverageStatus.FAILED
         }
-        _snapshot.value = baseSnapshot(s, flow, testPkg, now.wallMs).copy(
-            root = true,
-            coverage = CoverageReport(
-                mapOf(
-                    Capability.EXECUTION to execution,
-                    // Fora do escopo desta rodada: declarado, nunca presumido.
-                    Capability.DOWNLOAD to CoverageStatus.NOT_SUPPORTED,
-                    Capability.INSTALL to CoverageStatus.NOT_SUPPORTED,
-                    Capability.WEB to CoverageStatus.NOT_SUPPORTED,
-                    Capability.LAN to CoverageStatus.NOT_SUPPORTED,
+        val unverified = catalog.services.filter { it.category in flow.blocked }.sumOf { sv -> sv.packages.count { !it.evidence.enforceable } }
+        val install = when {
+            !active -> CoverageStatus.NOT_SUPPORTED
+            phFailed.isNotEmpty() -> CoverageStatus.FAILED
+            unverified > 0 || obs.inconclusive.isNotEmpty() -> CoverageStatus.DEGRADED
+            wantedPh.isEmpty() -> CoverageStatus.NO_TARGETS
+            else -> CoverageStatus.APPLIED
+        }
+        finish(
+            s, flow, testPkg, now.wallMs, t0, reason,
+            baseSnapshot(s, flow, testPkg, now.wallMs).copy(
+                root = true,
+                coverage = CoverageReport(
+                    mapOf(
+                        Capability.EXECUTION to execution,
+                        Capability.INSTALL to install,
+                        // Download pela loja não é observável; o placeholder só impede a instalação.
+                        Capability.DOWNLOAD to CoverageStatus.NOT_SUPPORTED,
+                        Capability.WEB to CoverageStatus.NOT_SUPPORTED,
+                        Capability.LAN to CoverageStatus.NOT_SUPPORTED,
+                    ),
                 ),
+                targets = targets,
+                placeholders = phFinal,
+                placeholderFailures = phFailed,
+                inconclusive = obs.inconclusive,
+                message = _snapshot.value.message,
             ),
-            targets = targets,
-            message = _snapshot.value.message,
+            pendingWork = ledger.tracked.isNotEmpty() || s.placeholders.isNotEmpty() || phFailed.isNotEmpty(),
         )
-        Log.i(TAG, "reconcile($reason): desired=${desired.size} suspend=${plan.toSuspend.size} restore=${plan.toRestore.size}")
-        Scheduler.schedule(app, flow, ledger.tracked.isNotEmpty())
-        WatchdogService.sync(app, flow, testPkg)
+        Log.i(TAG, "reconcile($reason): desired=${desired.size} suspend=${plan.toSuspend.size} restore=${plan.toRestore.size} ph+=${phPlan.toInstall.size} ph-=${toRemove.size}")
+    }
+
+    @Suppress("LongParameterList")
+    private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
+        val latency = SystemClock.elapsedRealtime() - t0
+        _snapshot.value = snap.copy(lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive)
+        runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
+        Scheduler.schedule(app, flow, pendingWork)
+        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty())
     }
 
     /**
@@ -221,21 +307,22 @@ class Enforcer private constructor(private val app: Context) {
         return inventory.flatMap { (user, pkgs) -> (pkgs intersect wanted).map { PackageTarget(user, it) } }.toSet()
     }
 
-    private fun observeOrNull(t: Set<PackageTarget>) = try {
-        root.observe(t)
+    private fun observeOrNull(t: Set<PackageTarget>, extra: Set<String> = emptySet()) = try {
+        root.observe(t, extra)
     } catch (_: RootGateway.RootUnavailable) {
         null
     }
 
-    private fun failObserve(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long) {
-        _snapshot.value = baseSnapshot(s, flow, testPkg, wall).copy(
+    @Suppress("LongParameterList")
+    private fun failObserve(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String) = finish(
+        s, flow, testPkg, wall, t0, reason,
+        baseSnapshot(s, flow, testPkg, wall).copy(
             root = true,
             coverage = CoverageReport.unknown().with(Capability.EXECUTION, CoverageStatus.FAILED),
             message = "Falha ao ler o estado dos pacotes; nova tentativa agendada",
-        )
-        Scheduler.schedule(app, flow, true)
-        WatchdogService.sync(app, flow, testPkg)
-    }
+        ),
+        pendingWork = true,
+    )
 
     private fun baseSnapshot(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long) = _snapshot.value.copy(
         flow = flow,
