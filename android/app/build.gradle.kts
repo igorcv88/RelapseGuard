@@ -16,19 +16,6 @@ android {
         versionCode = 1
         versionName = "0.1.0-b1"
     }
-    // Chave estável opcional (segredos do repositório na CI). Sem ela, cada build de CI tem
-    // outra assinatura e não atualiza a anterior. Nunca versionar a chave: um APK assinado com
-    // ela herdaria a concessão de root do KernelSU.
-    val keystore = System.getenv("RG_KEYSTORE_FILE")?.let(::file)?.takeIf { it.isFile }
-    if (keystore != null) {
-        signingConfigs.create("stable") {
-            storeFile = keystore
-            storePassword = System.getenv("RG_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("RG_KEY_ALIAS")
-            keyPassword = System.getenv("RG_KEY_PASSWORD")
-        }
-        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("stable")
-    }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

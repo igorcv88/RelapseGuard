@@ -44,27 +44,26 @@ jobs:
           if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -d "$ANDROID_HOME/build-tools/36.0.0" ]]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           fi
-      - name: Core tests, Detekt, Android lint and debug APK
+      - name: Core tests, Detekt, Android lint and release APK
+        run: ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease
+      # APK temporário para validação física, assinado fora do Gradle com a chave do repositório.
+      # Sem fallback: segredo ausente, certificado divergente ou certificado de debug falham o job.
+      - name: Sign and verify APK
+        if: github.repository == 'igorcv88/RelapseGuard'
         env:
-          KEYSTORE_BASE64: ${{ secrets.RG_KEYSTORE_BASE64 }}
-          RG_KEYSTORE_PASSWORD: ${{ secrets.RG_KEYSTORE_PASSWORD }}
-          RG_KEY_ALIAS: ${{ secrets.RG_KEY_ALIAS }}
-          RG_KEY_PASSWORD: ${{ secrets.RG_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "${KEYSTORE_BASE64:-}" ]]; then
-            export RG_KEYSTORE_FILE="$RUNNER_TEMP/rg.jks"
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RG_KEYSTORE_FILE"
-          fi
-          ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleDebug
-      # APK temporário para validação física. Sem os segredos RG_KEYSTORE_*, cada execução
-      # usa uma chave de debug diferente e outra build não atualiza a instalada.
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash .github/scripts/build-signed-apk.sh
       - uses: actions/upload-artifact@v4
+        if: github.repository == 'igorcv88/RelapseGuard'
         with:
-          name: RelapseGuard-debug-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: RelapseGuard-signed-${{ github.sha }}
+          path: dist/
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
       - name: Shellcheck device scripts
         run: shellcheck -s sh device/android/*.sh
       - name: Catalog package list
