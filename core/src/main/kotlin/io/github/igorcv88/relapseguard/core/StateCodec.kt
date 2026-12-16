@@ -12,6 +12,8 @@ data class PersistedState(
     val pendingPolicy: PendingPolicy? = null,
     /** session_id -> pacote do modo de teste. */
     val testTargets: Map<String, String> = emptyMap(),
+    /** Placeholders instalados (ou com instalação pretendida) pelo RelapseGuard. */
+    val placeholders: Set<String> = emptySet(),
 )
 
 object StateCodec {
@@ -33,6 +35,7 @@ object StateCodec {
         .put("ledger", JSONObject().put("owned", targets(s.ledger.owned))
             .put("pending_suspend", targets(s.ledger.pendingSuspend)).put("pending_restore", targets(s.ledger.pendingRestore)))
         .put("test_targets", JSONObject(s.testTargets))
+        .put("placeholders", JSONArray(s.placeholders.sorted()))
         .toString()
 
     fun decode(raw: String): PersistedState {
@@ -58,6 +61,7 @@ object StateCodec {
             policy = policy(o.getJSONObject("policy")),
             pendingPolicy = pp?.let { PendingPolicy(policy(it.getJSONObject("policy")), anchor(it.getJSONObject("anchor")), it.getLong("effective_at")) },
             testTargets = tt,
+            placeholders = o.optJSONArray("placeholders")?.let { strings(it).toSet() } ?: emptySet(),
         )
     }
 

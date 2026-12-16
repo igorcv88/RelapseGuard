@@ -90,7 +90,7 @@ object ReconcilePlanner {
 
 enum class Capability { EXECUTION, DOWNLOAD, INSTALL, WEB, LAN }
 
-enum class CoverageStatus { APPLIED, PENDING, FAILED, OFFLINE, DEGRADED, NOT_SUPPORTED }
+enum class CoverageStatus { APPLIED, PENDING, FAILED, OFFLINE, DEGRADED, NOT_SUPPORTED, NO_TARGETS }
 
 /** Resultado de prevenção de instalação. Só o veto antes do commit conta como APPLIED. */
 enum class InstallOutcome { DOWNLOAD_PREVENTED, INSTALL_DENIED, POST_INSTALL_SUSPENDED, NOT_OBSERVED }
@@ -116,6 +116,7 @@ data class CoverageReport(val byCapability: Map<Capability, CoverageStatus>) {
 /** Parsers da saída do Package Manager (`cmd package`, `dumpsys package`) usados pelo enforcer. */
 object PmOutput {
     private val USER = Regex("UserInfo\\{(\\d+):")
+    private val VERSION_NAME = Regex("^\\s+versionName=(\\S*)")
     private val USER_STATE = Regex("^\\s+User (\\d+):.*\\binstalled=(true|false)\\b.*\\bsuspended=(true|false)\\b")
 
     /** `cmd package list users` / `pm list users`. Só ids; nomes são descartados. */
@@ -130,6 +131,9 @@ object PmOutput {
         .toSet()
 
     data class UserState(val installed: Boolean, val suspended: Boolean)
+
+    /** Primeiro `versionName=` do dumpsys (bloco do pacote instalado). */
+    fun versionName(text: String): String? = text.lineSequence().firstNotNullOfOrNull { VERSION_NAME.find(it)?.groupValues?.get(1) }
 
     /**
      * Linhas `User N:` de `dumpsys package <pkg>`. O dumpsys pode repetir o bloco por usuário
