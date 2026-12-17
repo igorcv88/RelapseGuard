@@ -50,11 +50,30 @@ public static class Ipc
                 n += r;
             }
             var admin = false;
-            pipe.RunAsClient(() => admin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator));
+            try
+            {
+                pipe.RunAsClient(() =>
+                {
+                    using var id = WindowsIdentity.GetCurrent(ifImpersonating: true);
+                    admin = id != null && new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException)
+            {
+                admin = false;
+                host.LastIpcError = $"impersonate:{ex.GetType().Name}:0x{ex.HResult:x8}";
+            }
             var reply = Dispatch(host, Encoding.UTF8.GetString(buf, 0, n).Trim(), admin);
-            await pipe.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply) + "\n"));
+            var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply) + "\n");
+            await pipe.WriteAsync(payload);
+            await pipe.FlushAsync();
+            try { pipe.WaitForPipeDrain(); } catch (IOException) { /* cliente encerrou após ler */ }
         }
         catch (IOException) { /* cliente desconectou */ }
+        catch (Exception ex)
+        {
+            host.LastIpcError = $"handle:{ex.GetType().Name}:0x{ex.HResult:x8}";
+        }
     }
 
     public static Dictionary<string, object?> Dispatch(AgentHost host, string raw, bool admin)
@@ -140,7 +159,7 @@ public static class Ipc
     /// <summary>Cliente: CLI e host de Native Messaging.</summary>
     public static string Call(string json, int timeoutMs = 5000)
     {
-        using var c = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Identification);
+        using var c = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None, TokenImpersonationLevel.Impersonation);
         c.Connect(timeoutMs);
         c.Write(Encoding.UTF8.GetBytes(json + "\n"));
         c.Flush();

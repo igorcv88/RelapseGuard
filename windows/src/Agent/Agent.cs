@@ -43,6 +43,7 @@ public sealed class AgentHost
     public Mqtt? Transport { get; set; }
     public long? LastExtensionContactMs { get; set; }
     public string LastEnforce { get; private set; } = "";
+    public string? LastIpcError { get; set; }
     public Dictionary<string, string> Coverage { get; private set; } = [];
     private static readonly string BootId = "boot-" + (DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)).ToString("yyyyMMddHHmm");
 
@@ -225,6 +226,7 @@ public sealed class AgentHost
         },
         ["uninstall_allowed"] = Engine.UninstallAllowed(State, c),
         ["last_enforce"] = LastEnforce,
+        ["last_ipc_error"] = LastIpcError,
     };
 
     private void WriteStatus(Clock c) => Atomic(StatusFile, JsonSerializer.SerializeToUtf8Bytes(Status(c), Json));

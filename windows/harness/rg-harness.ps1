@@ -1,4 +1,4 @@
-<#
+﻿<#
 RelapseGuard — harness físico do Windows (E07). PowerShell 5.1+, como Administrador.
 Usa só o domínio reservado relapseguard-lab.example (RFC 2606); não toca serviços reais.
 Não roda durante sessão real. Não desinstala nem desativa a proteção.
@@ -35,13 +35,14 @@ if (!$admin) { Write-Error 'Execute como Administrador.'; exit 2 }
 $svc = Get-Service RelapseGuard -ErrorAction SilentlyContinue
 if (!$svc -or $svc.Status -ne 'Running') { Write-Error 'Serviço RelapseGuard ausente ou parado.'; exit 2 }
 $s = St
+if (!$s -or !$s.flow) { Write-Error 'rg-agent status não retornou JSON válido.'; exit 2 }
 $info = Join-Path (Split-Path $PSCommandPath) 'build-info.txt'
 $expected = if (Test-Path $info) { (Get-Content $info | Where-Object { $_ -like 'agent_sha256=*' }) -replace 'agent_sha256=', '' } else { '' }
 $actual = (Get-FileHash $Agent -Algorithm SHA256).Hash.ToLower()
 $build = [ordered]@{ harness_protocol = $HarnessProtocol; app_version = $s.app_version; agent_sha256 = $actual; expected_sha256 = $expected;
   build_match = ($expected -eq '' -or $expected -eq $actual); windows = (Get-CimInstance Win32_OperatingSystem).Caption }
 if (!$build.build_match) { Write-Error "Binário instalado difere do artefato ($actual)."; exit 3 }
-if ($s.flow -eq 'LOCKED' -or @($s.blocked).Count -gt 0) { Write-Error 'Sessão ou restrição real ativa: nenhum teste mutável.'; exit 4 }
+if ($s.flow -eq 'LOCKED' -or ($s.blocked -and @($s.blocked).Count -gt 0)) { Write-Error 'Sessão ou restrição real ativa: nenhum teste mutável.'; exit 4 }
 Log "preflight ok: $($s.app_version) $($build.windows)"
 $before = $s.counters
 
