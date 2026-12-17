@@ -87,7 +87,7 @@ if (!$SkipChrome) {
     $tmp = Join-Path $env:TEMP ('rg-chrome-' + [Guid]::NewGuid().ToString('N'))
     $netlog = Join-Path $env:TEMP ('rg-netlog-' + [Guid]::NewGuid().ToString('N') + '.json')
     try {
-      $psi = New-Object System.Diagnostics.ProcessStartInfo($chrome, "--headless=new --disable-gpu --no-first-run --user-data-dir=`"$tmp`" --log-net-log=`"$netlog`" --dump-dom https://$Domain/")
+      $psi = New-Object System.Diagnostics.ProcessStartInfo($chrome, "--do-not-de-elevate --headless=new --disable-gpu --no-first-run --user-data-dir=`"$tmp`" --log-net-log=`"$netlog`" --dump-dom https://$Domain/")
       $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
       $p = [System.Diagnostics.Process]::Start($psi)
       $dom = $p.StandardOutput.ReadToEnd()
@@ -97,7 +97,7 @@ if (!$SkipChrome) {
       $blocked = ($dom -match 'ERR_BLOCKED_BY_ADMINISTRATOR') -or ($errs -contains '-22')
       $otherFail = ($dom -match 'ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_INVALID|ERR_CONNECTION') -or ($errs -contains '-105') -or ($errs -contains '-108') -or ($errs -contains '-102')
       $v = if ($blocked) { 'PASS' } elseif ($otherFail) { 'FAIL' } else { 'INCONCLUSIVE' }
-      Rec 'W-CHROME-POLICY' $v 0 "chrome_policy_blocked=$blocked net_errors=$($errs -join ',')"
+      Rec 'W-CHROME-POLICY' $v 0 "chrome_policy_blocked=$blocked net_errors=$($errs -join ',') dom_len=$($dom.Length) nl_len=$($raw.Length)"
     } finally {
       Remove-Item -Recurse -Force $tmp,$netlog -ErrorAction SilentlyContinue
     }
