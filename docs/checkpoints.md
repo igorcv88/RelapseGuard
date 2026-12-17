@@ -12,7 +12,11 @@
 - Desinstalação limpa em `READY` (`uninstall exit=0`) e reinstalação (`install exit=0`).
 - **10 PASS / 0 FAIL / 1 SKIP:** `W-SVC-STOP` (21 ms), `W-SVC-CONFIG` (`exit=5`), `W-KILL` (reinício em 5 598 ms), `W-APPLY` (36 ms), `W-HOSTS-RESOLVE` (`rdns=0.0.0.0`, controle `example.org` preservado), `W-UNINSTALL-GATE` (`exit=3`), `W-CHROME-POLICY` (`policy_only_blocked=True`, `hosts_present=False`, `ctrl_ok=True`), `W-TAMPER-HOSTS` (27 527 ms), `W-TAMPER-POLICY` (29 822 ms), `W-RESTORE` (90 148 ms). `W-EXTENSION` SKIP (`extension=unknown`).
 
-**Não validado:** extensão Chrome (`W-EXTENSION` / E04), gatilhos web (E05), sincronização MQTT com HAOS (E06), concessão A07 `uninstall_agent`, persistência após reinício real do Windows, add-on HAOS/AdGuard/gateway (D03–D08) e pendências Android (C03 real, C05, B04 usuário 150).
+**Evidência física E04/E05 (`aa80ea3`, suíte focada, Windows 11 Home):**
+- Suporte a perfil sintético de teste (`profile-add-test rg_lab_*`, `IsTest=true` → 2 min em `example.net`, remoção imediata).
+- **8 PASS / 0 FAIL:** `W-EXT-FILES-PRESERVED` (`missing=0` após atualização só do binário), `W-EXT-LIVE` (`pre=True`, reconexão pós-reinício em 29 234 ms), `W-NATIVE-BLOCKED` (75 ms), `W-NATIVE-ADMIN-DENY` (`uninstall`/`policy` → `error=cmd`), `W-PROFILE-PRIV` (rótulo mascarado `r•••••••• (14)`, sem vazamento no `status`/`state.json`), `W-EXT-CONTEXT-NEG`, `W-EXT-CONTEXT-POS` (243 ms, `hosts=True policy=True native_locked=True native_domains=example.net`), `W-PROFILE-TEST-CLEANUP` (`removed=True`, `profiles=0`, restauração `flow=READY`).
+
+**Não validado:** sincronização MQTT com HAOS (E06/D05), concessão A07 `uninstall_agent` e passkey no Safari/iPhone, persistência após reinício real do Windows, add-on HAOS/AdGuard/gateway (D03–D08), validação integrada D07/H06 e pendências Android (C03 real, C05, B04 usuário 150).
 
 ## Lote 2 — 17/12/2026 · coordenador, custódia, LAN, sincronização Android e agente Windows
 
