@@ -48,7 +48,8 @@ jobs:
         # Até 3 tentativas, somente quando a falha é de resolução/download de dependências (ex.: 429
         # do Maven Central). Falha de compilação, teste, lint ou Detekt encerra na primeira tentativa.
         run: |
-          set -uo pipefail
+          # O shell padrão do Actions usa -e; o laço precisa tratar o código de saída manualmente.
+          set +e -uo pipefail
           for attempt in 1 2 3; do
             ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug 2>&1 | tee gradle.log
             status=${PIPESTATUS[0]}

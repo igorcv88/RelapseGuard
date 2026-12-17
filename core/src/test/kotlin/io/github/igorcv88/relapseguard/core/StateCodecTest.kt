@@ -22,6 +22,10 @@ class StateCodecTest {
             testTargets = mapOf("id-00000002" to "com.example.test"),
             placeholders = setOf("com.example.ph"),
             testDomains = mapOf("s1" to "example.org"),
+            profiles = ProfileRegistry(
+                listOf(KnownProfile("p1", "ab".repeat(32), "a… (5)", 7, test = false)),
+                listOf(PendingRemoval("p1", Anchor("b", 1, 2, null, null), 9)),
+            ),
         )
         assertEquals(state, StateCodec.decode(StateCodec.encode(state)))
     }
