@@ -26,9 +26,25 @@ jobs:
           git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
           git checkout -q --detach refs/remotes/origin/ci
           [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::ref moved"; exit 1; }
-      - name: Unit tests (stdlib only)
+      - name: Unit tests (stdlib + cryptography; recovery tests must not skip)
         working-directory: coordinator
-        run: python3 -m unittest discover -s tests -t . -v
+        env:
+          RG_REQUIRE_CRYPTO: "1"
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q --user "cryptography==44.0.0"
+          python3 -m unittest discover -s tests -t . -v
+      - name: Package HAOS add-on
+        run: |
+          set -euo pipefail
+          sh coordinator/tools/build_addon.sh "$PWD/dist/relapseguard_coordinator"
+          tar -C dist -czf dist/relapseguard_coordinator.tar.gz relapseguard_coordinator
+          sha256sum dist/relapseguard_coordinator.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relapseguard-coordinator-addon
+          path: dist/relapseguard_coordinator.tar.gz
+          retention-days: 30
 
   core:
     name: Core tests, Android build and device scripts

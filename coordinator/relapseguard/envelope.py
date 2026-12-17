@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 
 VERSION = 1
-KINDS = frozenset({"event", "ack", "state", "receipt"})
+KINDS = frozenset({"event", "ack", "state", "receipt", "recovery_request", "recovery_grant"})
 _ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 _UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z", re.ASCII)
 _KEYS = frozenset({"v", "kind", "device_id", "seq", "sent_at", "body", "mac"})

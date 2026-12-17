@@ -1,0 +1,4 @@
+body{font:16px/1.45 -apple-system,system-ui,sans-serif;max-width:34rem;margin:1.5rem auto;padding:0 1rem;color:#1d1d1f}
+h1{font-size:1.3rem}.card{border:1px solid #d2d2d7;border-radius:12px;padding:1rem;margin:.8rem 0}
+button{font-size:1rem;padding:.7rem 1rem;border-radius:10px;border:0;background:#0a66d8;color:#fff;width:100%}
+.muted{color:#6e6e73;font-size:.9rem}.err{color:#b00020}

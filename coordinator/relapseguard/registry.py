@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS seen(event_id TEXT PRIMARY KEY, keep_until_ms INTEGER
 CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY, event_id TEXT NOT NULL, origin TEXT NOT NULL,
   risk_code TEXT NOT NULL, scope TEXT NOT NULL, started_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL,
   received_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS recovery(request_id TEXT PRIMARY KEY, device_id TEXT NOT NULL, body TEXT NOT NULL,
+  action TEXT NOT NULL, expires_ms INTEGER NOT NULL, grant_json TEXT, created_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS custodian(id INTEGER PRIMARY KEY CHECK(id=1), record TEXT NOT NULL, setup_token_hash TEXT);
 CREATE TABLE IF NOT EXISTS outbox(device_id TEXT NOT NULL, kind TEXT NOT NULL, seq INTEGER NOT NULL,
   payload TEXT NOT NULL, created_ms INTEGER NOT NULL, valid_until_ms INTEGER NOT NULL, delivered INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(device_id, kind));
@@ -57,7 +60,7 @@ class Outcome:
 
 class Registry:
     def __init__(self, path: str = ":memory:"):
-        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db = sqlite3.connect(path, isolation_level=None, check_same_thread=False)  # acesso serializado pelo chamador (lock)
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
 
@@ -164,6 +167,65 @@ class Registry:
         self.db.execute("UPDATE outbox SET delivered=1 WHERE device_id=? AND kind='state' AND seq<=?", (e.device_id, seq))
         return "ok"
 
+    # ---------- recuperação (A07): o coordenador só guarda e transporta ----------
+    def add_recovery_request(self, e: envelope.Envelope, now: int) -> str:
+        from . import recovery
+        try:
+            b = json.loads(e.body)
+            r = recovery.Request(b["request_id"], b["device_id"], b["action"], b["created_at"], b["expires_at"])
+        except (ValueError, KeyError, TypeError):
+            return "rejected"
+        if r.device_id != e.device_id or recovery.check_request(r):
+            return "rejected"
+        exp = protocol._instant_ms(r.expires_at)
+        if exp <= now:
+            return "expired"
+        self.db.execute("INSERT OR IGNORE INTO recovery(request_id,device_id,body,action,expires_ms,created_ms) VALUES(?,?,?,?,?,?)",
+                        (r.request_id, r.device_id, e.body, r.action, exp, now))
+        return "ok"
+
+    def pending_recovery(self, now: int) -> list[dict]:
+        rows = self.db.execute("SELECT body FROM recovery WHERE grant_json IS NULL AND expires_ms>? ORDER BY created_ms", (now,))
+        return [json.loads(r[0]) for r in rows]
+
+    def store_grant(self, request_id: str, grant: dict, now: int) -> tuple[str, str] | None:
+        """Guarda a asserção e devolve (device_id, mensagem assinada) para entrega. A validade é decidida no aparelho."""
+        r = self.db.execute("SELECT device_id FROM recovery WHERE request_id=? AND expires_ms>?", (request_id, now)).fetchone()
+        if not r:
+            return None
+        keys = {"request_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
+        if set(grant) != keys or not all(isinstance(v, str) and len(v) < 4096 for v in grant.values()) or grant["request_id"] != request_id:
+            return None
+        body = json.dumps(grant, separators=(",", ":"), sort_keys=True)
+        self.db.execute("UPDATE recovery SET grant_json=? WHERE request_id=?", (body, request_id))
+        raw = envelope.seal(self.key(r[0]), envelope.Envelope("recovery_grant", r[0], self.next_seq(r[0], "recovery"), iso(now), body))
+        return r[0], raw
+
+    def custodian(self) -> dict | None:
+        r = self.db.execute("SELECT record FROM custodian WHERE id=1").fetchone()
+        return json.loads(r[0]) if r and r[0] != "{}" else None
+
+    def set_custodian(self, record: dict) -> None:
+        self.db.execute("INSERT INTO custodian(id,record) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
+                        (json.dumps(record, sort_keys=True),))
+
+    def custodian_setup_token(self) -> str:
+        """Token de uso único para a pessoa de confiança registrar a passkey (entregue fora de banda)."""
+        import hashlib
+        tok = secrets.token_urlsafe(24)
+        self.db.execute("INSERT INTO custodian(id,record,setup_token_hash) VALUES(1,'{}',?) ON CONFLICT(id) DO UPDATE SET setup_token_hash=excluded.setup_token_hash",
+                        (hashlib.sha256(tok.encode()).hexdigest(),))
+        return tok
+
+    def consume_setup_token(self, tok: str) -> bool:
+        import hashlib
+        import hmac as _h
+        r = self.db.execute("SELECT setup_token_hash FROM custodian WHERE id=1").fetchone()
+        if not r or not r[0] or not _h.compare_digest(r[0], hashlib.sha256(tok.encode()).hexdigest()):
+            return False
+        self.db.execute("UPDATE custodian SET setup_token_hash=NULL WHERE id=1")
+        return True
+
     # ---------- estado ----------
     def active(self, now: int) -> list[dict]:
         rows = self.db.execute(
@@ -189,7 +251,10 @@ class Registry:
         """Estado assinado para um dispositivo; substitui o anterior no outbox (só o último importa)."""
         sessions = self.active(now)
         valid_until = max([protocol._instant_ms(s["expires_at"]) for s in sessions] + [now + 3_600_000])
-        body = json.dumps({"v": 1, "generated_at": iso(now), "sessions": sessions}, separators=(",", ":"))
+        # O registro do custodiante segue no estado; o aparelho só o fixa se ainda não tiver um
+        # (troca exige asserção do custodiante atual ou a carência de 48 h, decidido no aparelho).
+        body = json.dumps({"v": 1, "generated_at": iso(now), "sessions": sessions, "custodian": self.custodian()},
+                          separators=(",", ":"))
         seq = self.next_seq(device_id, "state")
         raw = envelope.seal(self.key(device_id), envelope.Envelope("state", device_id, seq, iso(now), body))
         self.db.execute("INSERT INTO outbox VALUES(?,?,?,?,?,?,0) ON CONFLICT(device_id,kind) DO UPDATE SET "

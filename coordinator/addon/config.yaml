@@ -1,0 +1,46 @@
+name: RelapseGuard Coordinator
+version: "0.1.0"
+slug: relapseguard_coordinator
+description: Coordena sessões do RelapseGuard entre Android, Windows e rede local (MQTT autenticado) e hospeda o portal de custódia.
+url: https://github.com/igorcv88/RelapseGuard
+arch: [aarch64, amd64]
+init: false
+startup: services
+boot: auto
+map: ["share:rw"]
+ports:
+  8099/tcp: 8099
+ports_description:
+  8099/tcp: Portal de custódia (publicar só via o proxy HTTPS existente)
+options:
+  mqtt_host: core-mosquitto
+  mqtt_port: 1883
+  mqtt_tls: false
+  mqtt_user: relapseguard
+  mqtt_password: ""
+  rp_id: ""
+  origin: ""
+  custodian_invite: false
+  devices: []
+  revoked: []
+schema:
+  mqtt_host: str
+  mqtt_port: port
+  mqtt_tls: bool
+  mqtt_ca: str?
+  mqtt_user: str
+  mqtt_password: password
+  rp_id: str
+  origin: url
+  custodian_invite: bool
+  devices:
+    - id: match(^[A-Za-z0-9-]{8,64}$)
+      scope: str?
+      originate: bool?
+  revoked:
+    - str
+  adguard_url: url?
+  adguard_user: str?
+  adguard_password: password?
+  adguard_clients:
+    - str?

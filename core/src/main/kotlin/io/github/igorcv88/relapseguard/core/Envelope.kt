@@ -26,7 +26,7 @@ fun interface EnvelopeMac {
 
 object EnvelopeCodec {
     const val VERSION = 1
-    val KINDS = setOf("event", "ack", "state", "receipt")
+    val KINDS = setOf("event", "ack", "state", "receipt", "recovery_request", "recovery_grant")
     private val ID = Regex("^[A-Za-z0-9-]{8,64}$")
     private val UTC = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$")
     private val MAC_HEX = Regex("^[0-9a-f]{64}$")

@@ -4,6 +4,7 @@ que publicar. Tópicos (ACL por dispositivo no broker, além do MAC por mensagem
 - ``rg/v1/<device_id>/up``       agente -> coordenador: ``event`` ou ``ack``
 - ``rg/v1/<device_id>/state``    coordenador -> agente, retido: sessões ativas (união)
 - ``rg/v1/<device_id>/receipt``  coordenador -> agente: resultado de cada evento (remove do outbox)
+- ``rg/v1/<device_id>/recovery`` coordenador -> agente: asserção do custodiante (verificada no agente)
 """
 
 from __future__ import annotations
@@ -65,7 +66,15 @@ class Coordinator:
         if e.kind == "ack":
             self.reg.accept_ack(e)
             return []
+        if e.kind == "recovery_request":
+            self.reg.add_recovery_request(e, now)
+            return []
         return self._reject("kind")
+
+    def grant(self, request_id: str, grant: dict, now: int) -> list[Publish]:
+        """Asserção do custodiante vinda do portal; o aparelho verifica (o coordenador não decide)."""
+        r = self.reg.store_grant(request_id, grant, now)
+        return [Publish(f"rg/v1/{r[0]}/recovery", r[1])] if r else []
 
     def tick(self, now: int) -> list[Publish]:
         """Periódico (ex.: 30 s): expira sessões e republica estado quando mudou."""
