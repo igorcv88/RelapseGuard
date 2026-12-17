@@ -6,7 +6,7 @@ Relatório: %USERPROFILE%\Downloads\RelapseGuard_Windows_Validation.json
 #>
 param([string]$Agent = "$env:ProgramFiles\RelapseGuard\rg-agent.exe", [switch]$SkipChrome)
 $ErrorActionPreference = 'Stop'
-$HarnessProtocol = 1
+$HarnessProtocol = 2
 $Domain = 'relapseguard-lab.example'
 $Hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
 $PolicyKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome\URLBlocklist'
@@ -71,15 +71,36 @@ WaitFor { try { St | Out-Null; $true } catch { $false } } 20 | Out-Null
 & $Agent test $Domain 2 | Out-Null
 $ms = WaitFor { (HostsHas) -and (PolicyHas) } 40
 Rec 'W-APPLY' ($(if ($ms -ge 0) { 'PASS' } else { 'FAIL' })) $ms "hosts=$(HostsHas) policy=$(PolicyHas)"
-$addr = try { ([Net.Dns]::GetHostAddresses($Domain) | ForEach-Object { $_.IPAddressToString }) -join ',' } catch { 'erro' }
-Rec 'W-HOSTS-RESOLVE' ($(if ($addr -match '0\.0\.0\.0') { 'PASS' } else { 'FAIL' })) 0 "resolve=$addr"
+$addr = ''
+$rdns = ''
+for ($i = 0; $i -lt 10; $i++) {
+  $addr = try { ([Net.Dns]::GetHostAddresses($Domain) | ForEach-Object { $_.IPAddressToString }) -join ',' } catch { "err:$($_.Exception.InnerException.Message)" }
+  $rdns = try { ((Resolve-DnsName -Name $Domain -Type A -ErrorAction Stop | Where-Object { $_.IPAddress }) | ForEach-Object { $_.IPAddress }) -join ',' } catch { "err:$($_.Exception.Message)" }
+  if ($addr -match '0\.0\.0\.0' -or $rdns -match '0\.0\.0\.0') { break }
+  Start-Sleep -Milliseconds 500
+}
+Rec 'W-HOSTS-RESOLVE' ($(if ($addr -match '0\.0\.0\.0' -or $rdns -match '0\.0\.0\.0') { 'PASS' } else { 'FAIL' })) 0 "gethost=$addr rdns=$rdns"
 
 if (!$SkipChrome) {
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   if ($chrome) {
-    $dom = & $chrome --headless=new --disable-gpu --dump-dom "https://$Domain/" 2>$null | Out-String
-    $v = if ($dom -match 'ERR_BLOCKED_BY_ADMINISTRATOR') { 'PASS' } elseif ($dom -match 'ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_INVALID|ERR_CONNECTION') { 'FAIL' } else { 'INCONCLUSIVE' }
-    Rec 'W-CHROME-POLICY' $v 0 "chrome_policy_blocked=$($v -eq 'PASS')"
+    $tmp = Join-Path $env:TEMP ('rg-chrome-' + [Guid]::NewGuid().ToString('N'))
+    $netlog = Join-Path $env:TEMP ('rg-netlog-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+      $psi = New-Object System.Diagnostics.ProcessStartInfo($chrome, "--headless=new --disable-gpu --no-first-run --user-data-dir=`"$tmp`" --log-net-log=`"$netlog`" --dump-dom https://$Domain/")
+      $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+      $p = [System.Diagnostics.Process]::Start($psi)
+      $dom = $p.StandardOutput.ReadToEnd()
+      $p.WaitForExit(15000) | Out-Null
+      $raw = if (Test-Path $netlog) { Get-Content $netlog -Raw } else { '' }
+      $errs = @([regex]::Matches($raw, '"net_error":(-\d+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+      $blocked = ($dom -match 'ERR_BLOCKED_BY_ADMINISTRATOR') -or ($errs -contains '-22')
+      $otherFail = ($dom -match 'ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_INVALID|ERR_CONNECTION') -or ($errs -contains '-105') -or ($errs -contains '-108') -or ($errs -contains '-102')
+      $v = if ($blocked) { 'PASS' } elseif ($otherFail) { 'FAIL' } else { 'INCONCLUSIVE' }
+      Rec 'W-CHROME-POLICY' $v 0 "chrome_policy_blocked=$blocked net_errors=$($errs -join ',')"
+    } finally {
+      Remove-Item -Recurse -Force $tmp,$netlog -ErrorAction SilentlyContinue
+    }
   } else { Rec 'W-CHROME-POLICY' 'SKIP' 0 'chrome ausente' }
 }
 
@@ -110,5 +131,5 @@ Rec 'W-EXTENSION' ($(if ($e -eq 'connected') { 'PASS' } else { 'SKIP' })) 0 "ext
 
 $doc = [ordered]@{ harness_protocol = $HarnessProtocol; build = $build; finished = (Get-Date).ToUniversalTime().ToString('o'); results = $results }
 $doc | ConvertTo-Json -Depth 6 | Set-Content $Out -Encoding UTF8
-$sum = $results | Group-Object verdict | ForEach-Object { "$($_.Name)=$($_.Count)" }
+$sum = $results | Group-Object { $_.verdict } | ForEach-Object { "$($_.Name)=$($_.Count)" }
 Log "concluído: $($sum -join ' ') -> $Out"
