@@ -1,5 +1,18 @@
 # Checkpoints
 
+## Android M1 (`dev/android-m1-closure`) — 17/12/2026 · B08 remoção reconfirmada e B09 commit de sessão
+
+**Commit:** `4825620` (CI verde nos 3 jobs, run `50131561963`).
+
+**Feito.**
+- `B08` (`Enforcer.kt`): reconfirmação de identidade (`PlaceholderIdentityCheck`, marcador + certificado) no ponto exato da remoção do placeholder.
+- `B04` + `B09` (`rg-harness.sh`): modo curto `m1pend` agrupando `B1-06` (usuário 150) e `B09-SESSION-COMMIT` / `B09-SESSION-RESTORE` (sessão `PackageInstaller` sem `--pkg` com `lab-highver.apk`).
+
+**Evidência física (`4825620`, protocolo 7, `build_match=yes`):**
+- `B09-SESSION-COMMIT` **PASS** (80 ms, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, placeholder intacto).
+- `B09-SESSION-RESTORE` **PASS** (remoção na expiração com reconfirmação B08).
+- `B1-06` **SKIP** (`user_150=not_running` — Pasta Segura bloqueou antes da execução).
+
 ## Android C02–C07 + B13 — 17/12/2026 · detector determinístico no Instagram real (`454.0.0.0.55`)
 
 **Commits (`dev/m3-validation`):** `df9a202` (run `50119710187`), `775c84c` (run `50123053268`), `feb658a` (run `50127526456`). CI verde nos 3 jobs.
