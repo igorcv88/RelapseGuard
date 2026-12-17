@@ -1,0 +1,802 @@
+{
+  "_comment": "Casos de interoperabilidade do evento de sessão v1. Dados sintéticos. Cada implementação (Kotlin no Android, Python no coordenador, C# no Windows) deve aceitar os válidos, reproduzir a reescrita canônica e recusar os inválidos com o mesmo código de motivo.",
+  "cases": [
+    {
+      "name": "risk_trigger_6h",
+      "valid": true,
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "voluntary_24h_instagram_only",
+      "valid": true,
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "voluntary",
+        "risk_code": "voluntary",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-18T12:00:00Z",
+        "duration_s": 86400
+      }
+    },
+    {
+      "name": "synthetic_test_2min",
+      "valid": true,
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "voluntary",
+        "risk_code": "synthetic_test",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T12:02:00Z",
+        "duration_s": 120
+      }
+    },
+    {
+      "name": "fractional_seconds_utc",
+      "valid": true,
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00.000Z",
+        "expires_at": "2026-12-17T16:00:00.000Z",
+        "duration_s": 14400
+      }
+    },
+    {
+      "name": "extra_field_carries_content",
+      "valid": false,
+      "reason": "unknown fields",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600,
+        "message": "x"
+      }
+    },
+    {
+      "name": "protocol_v2",
+      "valid": false,
+      "reason": "protocol version",
+      "event": {
+        "protocol_version": 2,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "protocol_version_missing",
+      "valid": false,
+      "reason": "protocol version",
+      "event": {
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "id_too_short",
+      "valid": false,
+      "reason": "id format",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "abc",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "id_with_slash",
+      "valid": false,
+      "reason": "id format",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device/aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "unknown_event_type",
+      "valid": false,
+      "reason": "event_type",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "remote_unlock",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "unknown_risk_code",
+      "valid": false,
+      "reason": "risk_code",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "handle_match",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "scope_not_array",
+      "valid": false,
+      "reason": "scope",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": "instagram",
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "scope_unknown_category",
+      "valid": false,
+      "reason": "scope code",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "instagram",
+          "shopping"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "scope_without_instagram",
+      "valid": false,
+      "reason": "scope must include instagram",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "started_at_not_instant",
+      "valid": false,
+      "reason": "started_at",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "17/12/2026 12:00",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "expires_at_missing",
+      "valid": false,
+      "reason": "expires_at",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "duration_mismatch",
+      "valid": false,
+      "reason": "duration mismatch",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 99999
+      }
+    },
+    {
+      "name": "duration_missing",
+      "valid": false,
+      "reason": "duration mismatch",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z"
+      }
+    },
+    {
+      "name": "duration_5h_not_in_policy",
+      "valid": false,
+      "reason": "duration not allowed",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T17:00:00Z",
+        "duration_s": 18000
+      }
+    },
+    {
+      "name": "duration_48h_above_max",
+      "valid": false,
+      "reason": "duration not allowed",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-19T12:00:00Z",
+        "duration_s": 172800
+      }
+    },
+    {
+      "name": "negative_duration",
+      "valid": false,
+      "reason": "duration not allowed",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T06:00:00Z",
+        "duration_s": -21600
+      }
+    },
+    {
+      "name": "real_trigger_with_test_duration",
+      "valid": false,
+      "reason": "duration not allowed",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T12:02:00Z",
+        "duration_s": 120
+      }
+    },
+    {
+      "name": "synthetic_test_with_6h",
+      "valid": false,
+      "reason": "duration not allowed",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "synthetic_test",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "policy_version_zero",
+      "valid": false,
+      "reason": "versions",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 0,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "catalog_version_missing",
+      "valid": false,
+      "reason": "versions",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "not_json",
+      "valid": false,
+      "reason": "not json",
+      "raw": "not json"
+    },
+    {
+      "name": "json_array",
+      "valid": false,
+      "reason": "not json",
+      "raw": "[1,2]"
+    },
+    {
+      "name": "protocol_version_as_string",
+      "valid": false,
+      "reason": "protocol version",
+      "event": {
+        "protocol_version": "1",
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "event_id_as_number",
+      "valid": false,
+      "reason": "id format",
+      "event": {
+        "protocol_version": 1,
+        "event_id": 12345678,
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "event_type_as_bool",
+      "valid": false,
+      "reason": "event_type",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": true,
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "scope_item_not_string",
+      "valid": false,
+      "reason": "scope code",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "instagram",
+          1
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "scope_repeated",
+      "valid": false,
+      "reason": "scope",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "instagram",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "started_at_with_offset",
+      "valid": false,
+      "reason": "started_at",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T09:00:00-03:00",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "duration_as_string",
+      "valid": false,
+      "reason": "duration mismatch",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": "21600"
+      }
+    },
+    {
+      "name": "duration_as_float",
+      "valid": false,
+      "reason": "duration mismatch",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600.5
+      }
+    },
+    {
+      "name": "policy_version_as_float",
+      "valid": false,
+      "reason": "versions",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1.5,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "policy_version_as_bool",
+      "valid": false,
+      "reason": "versions",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": true,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "2026-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    },
+    {
+      "name": "duplicate_key",
+      "valid": false,
+      "reason": "not json",
+      "raw": "{\"protocol_version\": 1, \"event_id\": \"11111111-aaaa\", \"session_id\": \"22222222-bbbb\", \"device_id\": \"device-aaaa\", \"event_type\": \"risk_trigger\", \"risk_code\": \"known_profile\", \"policy_version\": 1, \"catalog_version\": 1, \"scope\": [\"dating\", \"instagram\"], \"started_at\": \"2026-12-17T12:00:00Z\", \"expires_at\": \"2026-12-17T18:00:00Z\", \"duration_s\": 21600, \"event_id\": \"33333333-cccc\"}"
+    },
+    {
+      "name": "non_ascii_digits",
+      "valid": false,
+      "reason": "started_at",
+      "event": {
+        "protocol_version": 1,
+        "event_id": "11111111-aaaa",
+        "session_id": "22222222-bbbb",
+        "device_id": "device-aaaa",
+        "event_type": "risk_trigger",
+        "risk_code": "known_profile",
+        "policy_version": 1,
+        "catalog_version": 1,
+        "scope": [
+          "dating",
+          "instagram"
+        ],
+        "started_at": "٢٠٢٦-12-17T12:00:00Z",
+        "expires_at": "2026-12-17T18:00:00Z",
+        "duration_s": 21600
+      }
+    }
+  ]
+}

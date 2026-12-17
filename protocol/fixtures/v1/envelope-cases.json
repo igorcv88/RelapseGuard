@@ -1,0 +1,107 @@
+{
+  "_comment": "Envelope autenticado v1 (D03). key_hex é um vetor de teste público (bytes 0..31), nunca usado em produção.",
+  "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "cases": [
+    {
+      "name": "valid_ack",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": true,
+      "mac": "81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8"
+    },
+    {
+      "name": "valid_unicode_body",
+      "raw": "{\"v\":1,\"kind\":\"event\",\"device_id\":\"phone-aaaa\",\"seq\":8,\"sent_at\":\"2026-12-17T12:00:00.250Z\",\"body\":\"{\\\"x\\\":\\\"a\\u00e7\\u00e3o\\\"}\",\"mac\":\"6e3c36d313258e8df7b27dd70d8b99a023ee576d55408743a1dd3493d2997114\"}",
+      "valid": true
+    },
+    {
+      "name": "tampered_body",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":2}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "mac"
+    },
+    {
+      "name": "tampered_seq",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":8,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "mac"
+    },
+    {
+      "name": "wrong_mac_format",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"ABC\"}",
+      "valid": false,
+      "reason": "mac format"
+    },
+    {
+      "name": "extra_field",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\",\"x\":1}",
+      "valid": false,
+      "reason": "fields"
+    },
+    {
+      "name": "missing_mac",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\"}",
+      "valid": false,
+      "reason": "fields"
+    },
+    {
+      "name": "version_2",
+      "raw": "{\"v\":2,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "version"
+    },
+    {
+      "name": "version_bool",
+      "raw": "{\"v\":true,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "version"
+    },
+    {
+      "name": "unknown_kind",
+      "raw": "{\"v\":1,\"kind\":\"release\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "kind"
+    },
+    {
+      "name": "bad_device_id",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"a/b\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "device_id"
+    },
+    {
+      "name": "seq_zero",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":0,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "seq"
+    },
+    {
+      "name": "seq_string",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":\"7\",\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "seq"
+    },
+    {
+      "name": "sent_at_offset",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T09:00:00-03:00\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "sent_at"
+    },
+    {
+      "name": "body_not_string",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":{\"state_seq\":1},\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\"}",
+      "valid": false,
+      "reason": "body"
+    },
+    {
+      "name": "not_json",
+      "raw": "{",
+      "valid": false,
+      "reason": "not json"
+    },
+    {
+      "name": "duplicate_key",
+      "raw": "{\"v\":1,\"kind\":\"ack\",\"device_id\":\"phone-aaaa\",\"seq\":7,\"sent_at\":\"2026-12-17T12:00:00Z\",\"body\":\"{\\\"state_seq\\\":1}\",\"mac\":\"81a294a73489f15fbbf55af9a214f915798a579d456217c6a5c84068919d9ca8\",\"seq\":9}",
+      "valid": false,
+      "reason": "not json"
+    }
+  ]
+}

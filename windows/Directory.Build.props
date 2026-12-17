@@ -1,0 +1,8 @@
+<Project>
+  <!-- O repositório usa objetos Git SHA-256, que o leitor do SourceLink não suporta. -->
+  <PropertyGroup>
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+</Project>

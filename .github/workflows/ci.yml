@@ -1,0 +1,191 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: relapseguard-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  coordinator:
+    name: Coordinator protocol (Python, shared cases)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::ref moved"; exit 1; }
+      - name: Unit tests (stdlib + cryptography; recovery tests must not skip)
+        working-directory: coordinator
+        env:
+          RG_REQUIRE_CRYPTO: "1"
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q --user "cryptography==44.0.0"
+          python3 -m unittest discover -s tests -t . -v
+      - name: Package HAOS add-on
+        run: |
+          set -euo pipefail
+          sh coordinator/tools/build_addon.sh "$PWD/dist/relapseguard_coordinator"
+          tar -C dist -czf dist/relapseguard_coordinator.tar.gz relapseguard_coordinator
+          sha256sum dist/relapseguard_coordinator.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relapseguard-coordinator-addon
+          path: dist/relapseguard_coordinator.tar.gz
+          retention-days: 30
+
+  windows:
+    name: Windows agent (shared cases, cross-publish, harness parse)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::ref moved"; exit 1; }
+      - name: Core tests (mesmos casos de Kotlin e Python)
+        run: dotnet test windows/tests/Core.Tests -c Release
+      - name: Publish rg-agent.exe (win-x64, self-contained)
+        run: dotnet publish windows/src/Agent -c Release -o dist/agent
+      - name: Harness and extension syntax
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -c '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("windows/harness/rg-harness.ps1",[ref]$null,[ref]$e); if ($e) { $e | % { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }'
+          for f in windows/extension/*.js; do node -e "new Function(require('fs').readFileSync('$f','utf8'))"; done
+          python3 -c "import json; json.load(open('windows/extension/manifest.json'))"
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/pkg
+          cp dist/agent/rg-agent.exe dist/pkg/
+          cp -r windows/extension dist/pkg/extension
+          cp windows/harness/rg-harness.ps1 docs/windows.md dist/pkg/
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "agent_version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' windows/src/Agent/RelapseGuard.Agent.csproj)"
+            echo "agent_sha256=$(sha256sum dist/pkg/rg-agent.exe | cut -d' ' -f1)"
+            echo "extension_id=$(cat windows/extension/EXTENSION_ID)"
+            echo "harness_protocol=$(sed -n 's/^\$HarnessProtocol = //p' windows/harness/rg-harness.ps1)"
+          } > dist/pkg/build-info.txt
+          cat dist/pkg/build-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelapseGuard-windows-${{ github.sha }}
+          path: dist/pkg/
+          if-no-files-found: error
+          retention-days: 7
+
+  core:
+    name: Core tests, Android build and device scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # O repositório usa objetos Git SHA-256; actions/checkout@v4 cria um repositório SHA-1
+      # e falha ao buscar o commit. Checkout manual, somente leitura e sem credenciais.
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$GITHUB_SHA" ]; then
+            echo "::error::fetched $actual, expected $GITHUB_SHA (ref moved; a newer run supersedes this one)"
+            exit 1
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/wrapper-validation@v4
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android SDK 36
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -d "$ANDROID_HOME/build-tools/36.0.0" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          fi
+      - name: Core tests, Detekt, Android lint and release APK
+        # Até 3 tentativas, somente quando a falha é de resolução/download de dependências (ex.: 429
+        # do Maven Central). Falha de compilação, teste, lint ou Detekt encerra na primeira tentativa.
+        run: |
+          # O shell padrão do Actions usa -e; o laço precisa tratar o código de saída manualmente.
+          set +e -uo pipefail
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug 2>&1 | tee gradle.log
+            status=${PIPESTATUS[0]}
+            [ "$status" -eq 0 ] && exit 0
+            if ! grep -qE "Could not (resolve|GET|HEAD|download|find) .*|Received status code (429|5[0-9][0-9])|Connection reset|Read timed out" gradle.log \
+              || grep -qE "There were failing tests|Compilation error|Lint found .*errors|Analysis failed with|detekt.*weighted issues" gradle.log; then
+              exit "$status"
+            fi
+            echo "::warning::dependency resolution failed (attempt $attempt); retrying"
+            sleep $((attempt * 30))
+          done
+          exit 1
+      # APK temporário para validação física, assinado fora do Gradle com a chave do repositório.
+      # Sem fallback: segredo ausente, certificado divergente ou certificado de debug falham o job.
+      - name: Sign and verify APK
+        if: github.repository == 'igorcv88/RelapseGuard'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash .github/scripts/build-signed-apk.sh
+      # Fixtures sintéticas e harness físico no mesmo artefato: um único download para o aparelho.
+      - name: Package physical harness
+        if: github.repository == 'igorcv88/RelapseGuard'
+        run: |
+          set -euo pipefail
+          cp android/fixture/build/outputs/apk/target/debug/fixture-target-debug.apk dist/lab-target.apk
+          cp android/fixture/build/outputs/apk/control/debug/fixture-control-debug.apk dist/lab-control.apk
+          cp android/fixture/build/outputs/apk/impostor/debug/fixture-impostor-debug.apk dist/lab-impostor.apk
+          cp android/fixture/build/outputs/apk/social/debug/fixture-social-debug.apk dist/lab-social.apk
+          cp android/fixture/build/outputs/apk/highver/debug/fixture-highver-debug.apk dist/lab-highver.apk
+          cp android/fixture/build/outputs/apk/controlv2/debug/fixture-controlv2-debug.apk dist/lab-controlv2.apk
+          # H05: identidade do build para o preflight do harness (versão, hash, commit, protocolo).
+          apk=$(ls dist/RelapseGuard-*.apk)
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts | head -1)"
+            echo "version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)"
+            echo "apk_sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+            echo "harness_protocol=$(sed -n 's/^HARNESS_PROTOCOL=//p' device/android/rg-harness.sh)"
+          } > dist/build-info.txt
+          cat dist/build-info.txt
+          cp device/android/rg-harness.sh dist/
+          cp docs/physical-testing.md dist/ROTEIRO.md
+          (cd dist && sha256sum lab-*.apk rg-harness.sh build-info.txt > harness.sha256)
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        if: github.repository == 'igorcv88/RelapseGuard'
+        with:
+          name: RelapseGuard-signed-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+      - name: Shellcheck device scripts
+        run: shellcheck -s sh device/android/*.sh
+      - name: Harness test durations accepted by HarnessReceiver
+        run: sh device/android/check-harness-minutes.sh
+      - name: Catalog package list
+        run: python3 -I device/android/catalog-packages.py catalog/services.json > /dev/null

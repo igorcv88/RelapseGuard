@@ -1,0 +1,128 @@
+package io.github.igorcv88.relapseguard.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Estado local completo do agente Android. Nada aqui identifica perfis ou conteúdo. */
+data class PersistedState(
+    val deviceId: String,
+    val engine: EngineState = EngineState(),
+    val ledger: OwnershipLedger = OwnershipLedger(),
+    val policy: Policy = Policy(version = 1),
+    val pendingPolicy: PendingPolicy? = null,
+    /** session_id -> pacote do modo de teste. */
+    val testTargets: Map<String, String> = emptyMap(),
+    /** Placeholders instalados (ou com instalação pretendida) pelo RelapseGuard. */
+    val placeholders: Set<String> = emptySet(),
+    /** session_id -> domínio de teste (RFC 2606) do harness. */
+    val testDomains: Map<String, String> = emptyMap(),
+    /** Perfis conhecidos: apenas resumos com chave do aparelho e rótulos mascarados. */
+    val profiles: ProfileRegistry = ProfileRegistry(),
+)
+
+object StateCodec {
+    private const val VERSION = 1
+
+    fun encode(s: PersistedState): String = JSONObject()
+        .put("state_version", VERSION)
+        .put("device_id", s.deviceId)
+        .put("policy", policy(s.policy))
+        .put("pending_policy", s.pendingPolicy?.let {
+            JSONObject().put("policy", policy(it.policy)).put("anchor", anchor(it.anchor)).put("effective_at", it.effectiveAtWallMs)
+        } ?: JSONObject.NULL)
+        .put("sessions", JSONArray(s.engine.sessions.map {
+            JSONObject().put("event", JSONObject(SessionEventCodec.encode(it.event))).put("local", it.local)
+                .put("applied_scope", JSONArray(it.appliedScope.map { c -> c.wire })).put("anchor", anchor(it.anchor))
+        }))
+        .put("seen_events", JSONObject(s.engine.seenEvents))
+        .put("outbox", JSONArray(s.engine.outbox.map { JSONObject(SessionEventCodec.encode(it)) }))
+        .put("ledger", JSONObject().put("owned", targets(s.ledger.owned))
+            .put("pending_suspend", targets(s.ledger.pendingSuspend)).put("pending_restore", targets(s.ledger.pendingRestore)))
+        .put("test_targets", JSONObject(s.testTargets))
+        .put("placeholders", JSONArray(s.placeholders.sorted()))
+        .put("test_domains", JSONObject(s.testDomains))
+        .put("profiles", JSONObject()
+            .put("known", JSONArray(s.profiles.profiles.map {
+                JSONObject().put("id", it.id).put("digest", it.digest).put("label", it.label).put("added", it.addedWallMs).put("test", it.test)
+            }))
+            .put("pending_removals", JSONArray(s.profiles.pendingRemovals.map {
+                JSONObject().put("id", it.profileId).put("anchor", anchor(it.anchor)).put("effective_at", it.effectiveAtWallMs)
+            })))
+        .toString()
+
+    fun decode(raw: String): PersistedState {
+        val o = JSONObject(raw)
+        require(o.getInt("state_version") == VERSION) { "unsupported state version" }
+        val pp = o.optJSONObject("pending_policy")
+        val sessions = o.getJSONArray("sessions").let { a ->
+            (0 until a.length()).map { i ->
+                val j = a.getJSONObject(i)
+                TrackedSession(event(j.getJSONObject("event")), j.getBoolean("local"),
+                    strings(j.getJSONArray("applied_scope")).mapNotNull(Category::fromWire).toSet(), anchor(j.getJSONObject("anchor")))
+            }
+        }
+        val seen = o.getJSONObject("seen_events").let { j -> j.keySet().associateWith { j.getLong(it) } }
+        val outbox = o.getJSONArray("outbox").let { a -> (0 until a.length()).map { event(a.getJSONObject(it)) } }
+        val l = o.getJSONObject("ledger")
+        val tt = o.getJSONObject("test_targets").let { j -> j.keySet().associateWith { j.getString(it) } }
+        return PersistedState(
+            deviceId = o.getString("device_id"),
+            engine = EngineState(sessions, seen, outbox),
+            ledger = OwnershipLedger(targets(l.getJSONArray("owned")), targets(l.getJSONArray("pending_suspend")),
+                targets(l.getJSONArray("pending_restore"))),
+            policy = policy(o.getJSONObject("policy")),
+            pendingPolicy = pp?.let { PendingPolicy(policy(it.getJSONObject("policy")), anchor(it.getJSONObject("anchor")), it.getLong("effective_at")) },
+            testTargets = tt,
+            placeholders = o.optJSONArray("placeholders")?.let { strings(it).toSet() } ?: emptySet(),
+            testDomains = o.optJSONObject("test_domains")?.let { j -> j.keySet().associateWith { j.getString(it) } } ?: emptyMap(),
+            profiles = o.optJSONObject("profiles")?.let { j ->
+                ProfileRegistry(
+                    j.getJSONArray("known").let { a ->
+                        (0 until a.length()).map { i ->
+                            a.getJSONObject(i).let { k ->
+                                KnownProfile(k.getString("id"), k.getString("digest"), k.getString("label"), k.getLong("added"), k.optBoolean("test"))
+                            }
+                        }
+                    },
+                    j.getJSONArray("pending_removals").let { a ->
+                        (0 until a.length()).map { i ->
+                            a.getJSONObject(i).let { r -> PendingRemoval(r.getString("id"), anchor(r.getJSONObject("anchor")), r.getLong("effective_at")) }
+                        }
+                    },
+                )
+            } ?: ProfileRegistry(),
+        )
+    }
+
+    private fun event(j: JSONObject) = when (val d = SessionEventCodec.decode(j.toString())) {
+        is Decoded.Ok -> d.event
+        is Decoded.Invalid -> error("invalid stored event: ${d.reason}")
+    }
+
+    private fun policy(p: Policy) = JSONObject().put("version", p.version).put("duration_ms", p.sessionDurationMs)
+        .put("scope", JSONArray(p.sessionScope.map { it.wire })).put("dating_always_blocked", p.datingAlwaysBlocked)
+
+    private fun policy(j: JSONObject) = Policy(
+        version = j.getInt("version"),
+        sessionDurationMs = j.getLong("duration_ms"),
+        sessionScope = strings(j.getJSONArray("scope")).mapNotNull(Category::fromWire).toSet(),
+        datingAlwaysBlocked = j.getBoolean("dating_always_blocked"),
+    )
+
+    internal fun anchor(a: Anchor) = JSONObject().put("boot_id", a.bootId).put("elapsed_ms", a.elapsedMs).put("remaining_ms", a.remainingMs)
+        .put("trusted_wall_ms", a.trustedWallMs ?: JSONObject.NULL).put("trusted_remaining_ms", a.trustedRemainingMs ?: JSONObject.NULL)
+
+    internal fun anchor(j: JSONObject) = Anchor(
+        j.getString("boot_id"), j.getLong("elapsed_ms"), j.getLong("remaining_ms"),
+        if (j.isNull("trusted_wall_ms")) null else j.getLong("trusted_wall_ms"),
+        if (j.isNull("trusted_remaining_ms")) null else j.getLong("trusted_remaining_ms"),
+    )
+
+    private fun targets(t: Set<PackageTarget>) =
+        JSONArray(t.sortedWith(compareBy({ it.userId }, { it.packageName })).map { JSONObject().put("user", it.userId).put("package", it.packageName) })
+
+    private fun targets(a: JSONArray) = (0 until a.length()).map { a.getJSONObject(it) }
+        .map { PackageTarget(it.getInt("user"), it.getString("package")) }.toSet()
+
+    private fun strings(a: JSONArray) = (0 until a.length()).map { a.getString(it) }
+}
