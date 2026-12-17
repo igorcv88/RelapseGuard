@@ -13,6 +13,23 @@ permissions:
   contents: read
 
 jobs:
+  coordinator:
+    name: Coordinator protocol (Python, shared cases)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::ref moved"; exit 1; }
+      - name: Unit tests (stdlib only)
+        working-directory: coordinator
+        run: python3 -m unittest discover -s tests -t . -v
+
   core:
     name: Core tests, Android build and device scripts
     runs-on: ubuntu-24.04

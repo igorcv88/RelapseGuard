@@ -13,6 +13,9 @@ object DetectorStats {
     val testTriggers = AtomicInteger()
     val duplicates = AtomicInteger()
 
+    /** Perfil de teste reconhecido em app real (modo observação, sem ação). */
+    val observed = AtomicInteger()
+
     /** Do evento de acessibilidade até a decisão do motor de risco. */
     val lastDecisionLatencyMs = AtomicLong(-1)
 

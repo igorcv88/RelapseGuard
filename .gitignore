@@ -40,3 +40,4 @@ google-services.json
 device/android/out/
 *.inventory.txt
 gradle.log
+__pycache__/

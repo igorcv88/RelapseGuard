@@ -5,25 +5,129 @@
   "description": "Declarativo. Sem mensagens, handles, URLs de conversa ou capturas. Campos extras são rejeitados.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["protocol_version", "event_id", "session_id", "device_id", "event_type", "risk_code",
-               "policy_version", "catalog_version", "scope", "started_at", "expires_at", "duration_s"],
+  "required": [
+    "protocol_version",
+    "event_id",
+    "session_id",
+    "device_id",
+    "event_type",
+    "risk_code",
+    "policy_version",
+    "catalog_version",
+    "scope",
+    "started_at",
+    "expires_at",
+    "duration_s"
+  ],
   "properties": {
-    "protocol_version": { "const": 1 },
-    "event_id": { "type": "string", "pattern": "^[A-Za-z0-9-]{8,64}$" },
-    "session_id": { "type": "string", "pattern": "^[A-Za-z0-9-]{8,64}$" },
-    "device_id": { "type": "string", "pattern": "^[A-Za-z0-9-]{8,64}$", "description": "Pseudônimo do agente" },
-    "event_type": { "enum": ["risk_trigger", "voluntary"] },
-    "risk_code": { "enum": ["known_profile", "contextual_intent", "voluntary", "synthetic_test"] },
-    "policy_version": { "type": "integer", "minimum": 1 },
-    "catalog_version": { "type": "integer", "minimum": 1 },
-    "scope": {
-      "type": "array", "uniqueItems": true, "minItems": 1,
-      "items": { "enum": ["instagram", "dating"] },
-      "contains": { "const": "instagram" }
+    "protocol_version": {
+      "const": 1
     },
-    "started_at": { "type": "string", "format": "date-time" },
-    "expires_at": { "type": "string", "format": "date-time" },
-    "duration_s": { "type": "integer", "minimum": 14400, "maximum": 86400,
-                    "description": "Deve ser igual a expires_at - started_at; o agente valida." }
-  }
+    "event_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{8,64}$"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{8,64}$"
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{8,64}$",
+      "description": "Pseudônimo do agente"
+    },
+    "event_type": {
+      "enum": [
+        "risk_trigger",
+        "voluntary"
+      ]
+    },
+    "risk_code": {
+      "enum": [
+        "known_profile",
+        "contextual_intent",
+        "voluntary",
+        "synthetic_test"
+      ]
+    },
+    "policy_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "catalog_version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "scope": {
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "instagram",
+          "dating"
+        ]
+      },
+      "contains": {
+        "const": "instagram"
+      }
+    },
+    "started_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "duration_s": {
+      "type": "integer",
+      "enum": [
+        120,
+        300,
+        900,
+        14400,
+        21600,
+        28800,
+        43200,
+        86400
+      ],
+      "description": "Deve ser igual a expires_at - started_at; o agente valida. 120/300/900 somente com risk_code synthetic_test; demais durações somente com outros códigos."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "risk_code": {
+            "const": "synthetic_test"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "duration_s": {
+            "enum": [
+              120,
+              300,
+              900
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "duration_s": {
+            "enum": [
+              14400,
+              21600,
+              28800,
+              43200,
+              86400
+            ]
+          }
+        }
+      }
+    }
+  ]
 }

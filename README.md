@@ -6,29 +6,28 @@ Não é diagnóstico, vigilância geral ou substituto de tratamento. Não promet
 
 ## Estado
 
-**Sessão B1.1/B2: watchdog independente da UI, cobertura de perfis e barreira de instalação por placeholder, aguardando validação física pelo harness (`docs/physical-testing.md`). B1.2/B3: correção de eventos, identidade do placeholder por certificado e bloqueio web por nome de host em validação.** B1: A suspensão nativa via KernelSU foi aprovada fisicamente com um app de teste. O app em si ainda não foi testado no aparelho.
+Planejamento e status por tarefa: [docs/BACKLOG.md](docs/BACKLOG.md), a referência única. Histórico e evidências: [docs/checkpoints.md](docs/checkpoints.md). Nada é declarado aprovado sem evidência física do aparelho.
 
 | Componente | Estado |
 |---|---|
-| `core/`: sessão, política, protocolo v1, catálogo, registro de alterações próprias, cobertura | Implementado, coberto por testes JVM |
-| `catalog/services.json` | Semente; **todo identificador é `candidate`** e nunca é aplicado até ser verificado |
-| `device/android/`: inventário só de leitura e PoC de suspensão | Executados no aparelho; inventário corrigido após falsos negativos |
-| `android/app`: gatilho manual, enforcer root, watchdog, expiração/reboot, modo de teste, UI mínima | Implementado; **não validado no aparelho** |
-| Detector Accessibility e perfis conhecidos | Próxima rodada, após a validação do enforcer |
-| Prevenção de download/instalação | Não iniciada; requer PoC no build real |
-| Home Assistant, LAN, desktop, IA | Fases C a E |
-
-O checkpoint atual e o próximo bloqueador estão em [docs/checkpoints.md](docs/checkpoints.md).
+| `core/`: sessão, política com carência, protocolo v1, catálogo, ledger, cobertura, placeholder, regras web, detector (perfis e motor de risco) | Implementado; testes JVM |
+| `catalog/services.json` | 19/20 pacotes e 21 domínios verificados em fontes oficiais; restantes `candidate` (nunca aplicados) |
+| `android/app`: gatilho manual, enforcer root, watchdog por eventos, placeholders, abandono de download, regras web, modo de teste | Suspensão, watchdog, placeholder, recusa de instalação, expiração e web sintética aprovados fisicamente; pendências no backlog |
+| Detector Accessibility + perfis conhecidos (C02–C04) | Implementado; validação física pendente (fixture social e modo `observe`) |
+| `coordinator/`: protocolo v1 em Python com casos compartilhados com o Android | Implementado (D01); coordenador HA aguardando inventário do ambiente |
+| Agente Windows, extensão de navegador | Pendente (aguardando inventário) |
+| IA contextual | Fase posterior; não bloqueia o MVP determinístico |
 
 ## Estrutura
 
 ```text
-core/       Regras determinísticas em Kotlin/JVM, sem I/O (consumidas pelo app Android)
-android/    App Android (módulo :app)
-catalog/    ServiceCatalog versionado (categorias instagram e dating)
-protocol/   JSON Schema do evento de sessão v1
-device/     Scripts para o aparelho: inventário sanitizado e PoC de suspensão
-docs/       Arquitetura, decisões e checkpoints
+core/         Regras determinísticas em Kotlin/JVM, sem I/O (consumidas pelo app Android)
+android/      App Android (:app) e fixtures sintéticas do harness (:fixture)
+catalog/      ServiceCatalog versionado com fontes (categorias instagram e dating)
+protocol/     JSON Schema do evento de sessão v1 e casos de interoperabilidade
+coordinator/  Implementação de referência em Python (base do coordenador Home Assistant)
+device/       Harness físico (Termux, root) e scripts de inventário
+docs/         Backlog, checkpoints, roteiro físico e recuperação
 ```
 
 ## Invariantes implementados em `core/`
@@ -47,11 +46,12 @@ docs/       Arquitetura, decisões e checkpoints
 ## Desenvolvimento
 
 ```sh
-./gradlew :core:test detekt :app:lintDebug :app:assembleDebug
+./gradlew :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug
+(cd coordinator && python3 -m unittest discover -s tests -t .)
 shellcheck -s sh device/android/*.sh
 ```
 
-Requer JDK 21 e Android SDK 36. A CI roda os mesmos passos em cada push e PR e publica o APK de debug por 3 dias. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
+Requer JDK 21, Android SDK 36 e Python 3.11+. A CI roda os mesmos passos em cada push e PR e publica um APK temporário assinado com o harness e as fixtures. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
 
 ## Privacidade
 

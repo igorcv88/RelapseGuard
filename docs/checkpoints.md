@@ -1,5 +1,41 @@
 # Checkpoints
 
+## Lote 1 — 17/12/2026 · detector de perfis, contrato v1 interoperável, backlog
+
+Status por tarefa em [BACKLOG.md](BACKLOG.md). Commits: `3f04752`, `2f8a70f` e o checkpoint seguinte.
+
+**Feito.**
+- **C02 (perfis):** o usuário digitado vira HMAC-SHA256 com chave não exportável do AndroidKeyStore. O estado guarda só o resumo e um rótulo mascarado (`a… (5)`). A remoção de perfil real aguarda 48 h; a de perfil de teste é imediata. Cadastro na UI.
+- **C03 (contexto):** `ContextMonitor` (Accessibility) restrito a `com.instagram.android`, `com.instagram.lite` e à fixture social. Lê só:
+  - rótulos curtos do quarto superior da janela (cabeçalho de perfil/conversa);
+  - o campo focado (busca).
+  Nenhum texto é persistido, enviado ou registrado; só contadores e latências em `status.json`.
+- **C04/C06 (risco):** correspondência exata e offline, sem IA.
+  - perfil real em app real → volta à tela inicial e sessão `RISK_TRIGGER/KNOWN_PROFILE`;
+  - perfil de teste na fixture → teste de 2 min só na fixture;
+  - perfil de teste em app real → `Observed` (conta, sem ação);
+  - dedupe de 60 s por perfil + janela + tipo.
+- **C07/A08:** UI de perfis, detector e saúde. `status.json` ganhou os blocos `detector` e `health`.
+- **D01:** decoder estrito em Kotlin e em Python (`coordinator/`), com 38 casos compartilhados (`protocol/fixtures/v1/cases.json`) executados pelos dois na CI. Regras:
+  - tipos exatos;
+  - UTC com `Z`;
+  - escopo sem repetição;
+  - chave duplicada recusada;
+  - duração restrita às durações da política (teste sintético: 2/5/15 min).
+  O JSON Schema foi alinhado.
+- **Harness:**
+  - etapa do detector no `regress` (e modo `detector`): ativa o serviço preservando a lista de acessibilidade do usuário e a restaura ao fim;
+  - modo `observe` (opcional, 3 interações): valida o detector na versão real do Instagram com uma conta pública de marca escolhida na hora, só por contagem; o nome não entra no relatório.
+  - sessão real passa a ser reconhecida como `LOCKED` sem pacote de teste.
+- **CI:** job Python. O retry de dependências agora funciona (`set +e`).
+
+**Limites.**
+- O detector depende do que a Accessibility expõe na versão instalada do Instagram. Por isso o modo `observe` existe antes de qualquer afirmação.
+- Não há interrupção pré-envio (C05).
+- Um usuário pode desativar o serviço de acessibilidade; a UI e o `status.json` mostram isso.
+
+**Pendente físico.** B2-01, B2-02s, B2-03, B1-04, B3, B1-06, C02–C04 (fixture) e, opcionalmente, `observe` e `play`.
+
 ## B2.1 — 17/12/2026 · catálogo verificado, download por sessão, harness robusto
 
 **Evidência física** (`ae936dd`): 8 PASS, 1 FAIL, 1 SKIP. Aprovado:
@@ -25,7 +61,7 @@ O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lid
   - `cdninstagram.com`, `instagr.am`, `planetromeo.com`, `romeo.com` e `lovoo.com` seguem `candidate`.
 - **Download:** `PackageInstaller.SessionCallback` mais varredura na reconciliação. Uma sessão com `appPackageName` bloqueado é abandonada via root (`cmd package install-abandon`). Cobertura `DEGRADED`.
 - **CI:** até 3 tentativas, somente para falhas de resolução de dependências.
-- **B3:** o PoC `xt_string` foi preservado. A arquitetura definitiva foi encaminhada ao Neon (handoff fora do Git).
+- **B3:** o PoC `xt_string` foi preservado. O encaminhamento da arquitetura web a outra sessão foi revogado; B11 continua no fluxo principal.
 
 **Efeito real.** Com o catálogo verificado, uma sessão real passa a:
 

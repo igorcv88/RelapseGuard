@@ -115,8 +115,15 @@ data class ContextSignal(
 
 sealed interface Decision {
     data object None : Decision
-    data class Duplicate(val profileId: String) : Decision
+    /** Repetição na mesma janela; [act] = falso para observação (perfil de teste em app real). */
+    data class Duplicate(val profileId: String, val act: Boolean = true) : Decision
     data class Trigger(val profileId: String, val kind: ContextKind, val test: Boolean) : Decision
+
+    /**
+     * Perfil de TESTE reconhecido num app real monitorado: só observação (validação do detector
+     * na versão real do app), nunca ação. Sujeito à mesma deduplicação.
+     */
+    data class Observed(val profileId: String, val kind: ContextKind) : Decision
 }
 
 /**
@@ -135,15 +142,15 @@ class RiskEngine(
     fun evaluate(signal: ContextSignal, registry: ProfileRegistry, digest: ProfileDigest): Decision {
         if (signal.packageName !in monitored || signal.candidates.isEmpty()) return Decision.None
         val lab = signal.packageName in labPackages
-        val hit = signal.candidates.asSequence()
-            .mapNotNull { registry.match(it, digest) }
-            .firstOrNull { it.test == lab } ?: return Decision.None
+        val matches = signal.candidates.asSequence().mapNotNull { registry.match(it, digest) }.toList()
+        // Real dispara só em app real; teste dispara só no laboratório e, em app real, apenas observa.
+        val hit = matches.firstOrNull { it.test == lab } ?: matches.firstOrNull { it.test && !lab } ?: return Decision.None
         val last = recent[hit.id]
         if (last != null && last.first == signal.windowKey && signal.elapsedMs - last.second < dedupeMs) {
-            return Decision.Duplicate(hit.id)
+            return Decision.Duplicate(hit.id, act = !(hit.test && !lab))
         }
         recent[hit.id] = signal.windowKey to signal.elapsedMs
-        return Decision.Trigger(hit.id, signal.kind, hit.test)
+        return if (hit.test && !lab) Decision.Observed(hit.id, signal.kind) else Decision.Trigger(hit.id, signal.kind, hit.test)
     }
 }
 

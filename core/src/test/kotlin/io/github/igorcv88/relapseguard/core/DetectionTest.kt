@@ -65,9 +65,10 @@ class DetectionTest {
     @Test fun testProfilesOnlyInLabAndRealProfilesNeverInLab() {
         val e = engine()
         val r = reg("lab_profile", test = true).add("someone.real", "real", t0, dg).first
-        assertEquals(Decision.None, e.evaluate(ContextSignal(ig, ContextKind.HEADER, setOf("lab_profile"), "w", 0), r, dg))
+        // Perfil de teste no app real: só observação, nunca gatilho.
+        assertEquals(Decision.Observed("p0", ContextKind.HEADER), e.evaluate(ContextSignal(ig, ContextKind.HEADER, setOf("lab_profile"), "w", 0), r, dg))
         assertEquals(Decision.None, e.evaluate(ContextSignal(lab, ContextKind.HEADER, setOf("someone.real"), "w", 0), r, dg))
-        val d = e.evaluate(ContextSignal(lab, ContextKind.SEARCH, setOf("lab_profile"), "w", 0), r, dg)
+        val d = e.evaluate(ContextSignal(lab, ContextKind.SEARCH, setOf("lab_profile"), "lab-w", 0), r, dg)
         assertTrue(d is Decision.Trigger && d.test)
     }
 }

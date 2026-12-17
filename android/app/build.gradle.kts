@@ -13,8 +13,8 @@ android {
         // Usa SystemClock.currentNetworkTimeClock (API 33) como fonte de hora confiável.
         minSdk = 33
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-b2"
+        versionCode = 3
+        versionName = "0.3.0-lote1"
     }
     buildFeatures {
         compose = true

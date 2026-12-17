@@ -6,6 +6,8 @@
 #              (B2-02s), multipart (B2-03), eventos (B1-04), web (B3), perfil secundário e o
 #              detector de perfis (C02–C04) sobre a fixture social.
 #   detector   só o detector (C02–C04).
+#   observe    opcional, 3 interações: detector na versão real do Instagram com um perfil de
+#              teste público (só contagem; nenhuma ação, sessão ou suspensão).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -496,6 +498,14 @@ a11y_restore() { # volta exatamente à lista do usuário salva antes da etapa
     if [ -z "$v" ]; then settings delete secure "$k" </dev/null >/dev/null 2>&1; else settings put secure "$k" "$v" </dev/null >/dev/null 2>&1; fi
   done
 }
+a11y_enable() { # salva a lista original (uma vez) e acrescenta o detector
+  for k in enabled_accessibility_services accessibility_enabled; do
+    [ -f "$WORK/a11y.$k" ] || a11y_get "$k" > "$WORK/a11y.$k"
+  done
+  cur=$(a11y_get enabled_accessibility_services)
+  case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
+  settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
+}
 social_open() { # [extras...]
   am force-stop --user 0 "$LAB_S" </dev/null >/dev/null 2>&1
   timeout 20 am start -W --user 0 -n "$LAB_S/$LAB_ACT" "$@" </dev/null >/dev/null 2>&1
@@ -519,19 +529,14 @@ reg4() {
   fi
   baseline; lab_uninstall "$LAB_S"
   r=$(lab_install 0 "$HERE/lab-social.apk"); installed 0 "$LAB_S" || { result C03-ENABLE FAIL 0 "fixture social instalada" "$r"; return; }
-  for k in enabled_accessibility_services accessibility_enabled; do
-    [ -f "$WORK/a11y.$k" ] || a11y_get "$k" > "$WORK/a11y.$k"
-  done
-  cur=$(a11y_get enabled_accessibility_services)
-  case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
-  settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
+  a11y_enable
   lat=$(wait_for 30 det_connected) && st=PASS || st=FAIL
-  result C03-ENABLE $st "$lat" "serviço de acessibilidade conectado; demais serviços preservados" "connected=$(det_field connected) enabled=$(det_field enabled) list_preserved=$(a11y_preserved)"
-  [ $st = PASS ] || { a11y_restore; return; }
+  result C03-ENABLE "$st" "$lat" "serviço de acessibilidade conectado; demais serviços preservados" "connected=$(det_field connected) enabled=$(det_field enabled) list_preserved=$(a11y_preserved)"
+  [ "$st" = PASS ] || { a11y_restore; return; }
 
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
   lat=$(wait_for 20 test_profiles_ge 1) && st=PASS || st=FAIL
-  result C02-01 $st "$lat" "perfil de teste cadastrado" "test_profiles=$(det_field test_profiles) profiles=$(det_field profiles)"
+  result C02-01 "$st" "$lat" "perfil de teste cadastrado" "test_profiles=$(det_field test_profiles) profiles=$(det_field profiles)"
   plain=$(cat "/data/user_de/0/$APP/files/relapseguard-state.json" "$STATUS" 2>/dev/null | grep -c "$TEST_PROFILE")
   result C02-PRIV "$([ "$plain" = 0 ] && echo PASS || echo FAIL)" 0 "nome em claro ausente do estado e do status" "ocorrencias=$plain"
 
@@ -546,11 +551,11 @@ reg4() {
   t0=$(now_ms)
   social_open --es profile "$TEST_PROFILE"
   lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
-  result C04-HEADER $st "$(($(now_ms) - t0))" "cabeçalho com perfil cadastrado: volta ao início e suspende a fixture social"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat test_pkg=$(test_pkg)"
-  if [ $st = PASS ]; then
+  result C04-HEADER "$st" "$(($(now_ms) - t0))" "cabeçalho com perfil cadastrado: volta ao início e suspende a fixture social"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat test_pkg=$(test_pkg)"
+  if [ "$st" = PASS ]; then
     lat=$(wait_expiry) && st=PASS || st=FAIL
     wait_for 60 not s_suspended >/dev/null || st=FAIL
-    result C04-RESTORE $st "$lat" "fixture social restaurada no fim do teste de 2 min" "suspended=$(s_suspended && echo yes || echo no) flow=$(flow)"
+    result C04-RESTORE "$st" "$lat" "fixture social restaurada no fim do teste de 2 min" "suspended=$(s_suspended && echo yes || echo no) flow=$(flow)"
   fi
 
   tt=$(det_field test_triggers)
@@ -558,8 +563,8 @@ reg4() {
   t0=$(now_ms)
   input text "$TEST_PROFILE" </dev/null >/dev/null 2>&1
   lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
-  result C04-SEARCH $st "$(($(now_ms) - t0))" "busca pelo perfil cadastrado dispara"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) last=$(det_field last_decision) wait_ms=$lat"
-  if [ $st = PASS ]; then wait_expiry >/dev/null; wait_for 60 not s_suspended >/dev/null; fi
+  result C04-SEARCH "$st" "$(($(now_ms) - t0))" "busca pelo perfil cadastrado dispara"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) last=$(det_field last_decision) wait_ms=$lat"
+  if [ "$st" = PASS ]; then wait_expiry >/dev/null; wait_for 60 not s_suspended >/dev/null; fi
 
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
   wait_for 20 test_profiles_zero >/dev/null
@@ -569,6 +574,44 @@ reg4() {
   result C03-RESTORE $ok 0 "lista de acessibilidade original e perfis de teste removidos" "list_restored=$([ "$after" = "$orig" ] && echo yes || echo no) test_profiles=$(det_field test_profiles)"
   rm -f "$WORK"/a11y.*
   lab_uninstall "$LAB_S"
+}
+
+# ---------- modo observe (opcional, interativo): detector na versão real do Instagram ----------
+# O usuário escolhe, na hora, uma conta pública de marca/instituição (não uma pessoa, nunca um
+# perfil que cadastrou como real) como perfil de TESTE. Perfil de teste em app real só é contado
+# (detector.observed); nunca volta à tela inicial, suspende ou inicia sessão. O nome não entra no
+# relatório nem em log, e o app guarda só o resumo, removido ao fim.
+OBS_PROFILE=""
+ask() { echo "$1"; echo "Pressione Enter quando terminar."; read -r _; reconcile; sleep 2; }
+observe() {
+  IG=com.instagram.android
+  installed 0 "$IG" || { result C03-REAL SKIP 0 "Instagram instalado no usuário 0" "ausente" "pré-condição"; return; }
+  echo "Digite o usuário de uma conta pública de marca ou instituição (não uma pessoa) e Enter:"
+  read -r OBS_PROFILE
+  case "$OBS_PROFILE" in ""|*[!A-Za-z0-9._@]*) result C03-REAL SKIP 0 "usuário válido" "entrada inválida" "pré-condição"; return ;; esac
+  a11y_enable
+  wait_for 30 det_connected >/dev/null || { result C03-REAL FAIL 0 "detector conectado" "connected=$(det_field connected)"; a11y_restore; return; }
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$OBS_PROFILE" </dev/null >/dev/null 2>&1
+  wait_for 20 test_profiles_ge 1 >/dev/null
+  pf instagram_version "$(vname "$IG")"
+  o=$(det_field observed); sg=$(det_field signals)
+  ask "1/3 Abra o Instagram e role o feed por uns 20 s, sem abrir perfis nem buscar."
+  st=PASS; [ -n "$o" ] && [ "$(det_field observed)" = "$o" ] || st=FAIL
+  result C03-REAL-FEED "$st" 0 "feed sem o perfil de teste: nenhuma correspondência" "signals=$sg->$(det_field signals) observed=$o->$(det_field observed)"
+  o=$(det_field observed)
+  ask "2/3 Toque em Buscar e digite o usuário escolhido. Não abra o perfil."
+  st=PASS; [ "$(det_field observed)" -gt "$o" ] 2>/dev/null || st=FAIL
+  result C03-REAL-SEARCH "$st" 0 "busca reconhecida (observação)" "observed=$o->$(det_field observed) last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)"
+  o=$(det_field observed)
+  ask "3/3 Abra o perfil escolhido e aguarde 3 s."
+  st=PASS; [ "$(det_field observed)" -gt "$o" ] 2>/dev/null || st=FAIL
+  result C03-REAL-HEADER "$st" 0 "cabeçalho do perfil reconhecido (observação)" "observed=$o->$(det_field observed) last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)"
+  st=PASS; suspended 0 "$IG" && st=FAIL; [ "$(flow)" = READY ] || st=FAIL
+  result C03-REAL-NOACTION "$st" 0 "nenhuma sessão nem suspensão do Instagram" "flow=$(flow) suspended=$(suspended 0 "$IG" && echo yes || echo no) triggers=$(det_field triggers)"
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
+  wait_for 20 test_profiles_zero >/dev/null
+  a11y_restore; rm -f "$WORK"/a11y.*
+  OBS_PROFILE=""
 }
 
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
@@ -603,6 +646,7 @@ expected() {
   case "$MODE" in
     regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
+    observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-NOACTION" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -646,8 +690,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|play|detector) MODE=$mode ;;
-    *) echo "uso: $0 [regress|run|play|detector|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|play|detector|observe) MODE=$mode ;;
+    *) echo "uso: $0 [regress|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -656,6 +700,10 @@ main() {
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
   prepare
   if [ "$MODE" = play ]; then play; cleanup; report; return; fi
+  if [ "$MODE" = observe ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
   case "$MODE" in
     regress) stages="reg1 reg3 reg4" ;;
     detector) stages="reg4" ;;

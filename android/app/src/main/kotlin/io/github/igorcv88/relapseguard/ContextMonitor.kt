@@ -53,7 +53,7 @@ class ContextMonitor : AccessibilityService() {
     private fun inspect(pkg: String, kind: ContextKind, t0: Long) {
         val root = rootInActiveWindow ?: return
         if (root.packageName?.toString() != pkg) return
-        val windowKey = "$pkg:${root.windowId}"
+        val windowKey = "$pkg:${root.windowId}:${kind.name}"
         val labels = if (kind == ContextKind.SEARCH) focusedSearch(root) else headerLabels(root)
         val candidates = CandidateExtractor.fromLabels(labels)
         if (candidates.isEmpty()) return
@@ -70,7 +70,12 @@ class ContextMonitor : AccessibilityService() {
             is Decision.Duplicate -> {
                 DetectorStats.lastDecision = "duplicate"
                 DetectorStats.duplicates.incrementAndGet()
-                performGlobalAction(GLOBAL_ACTION_HOME)
+                if (decision.act) performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+            is Decision.Observed -> {
+                // Validação na versão real do app com perfil de teste: nenhuma ação.
+                DetectorStats.lastDecision = "observed:${decision.kind.name.lowercase()}"
+                DetectorStats.observed.incrementAndGet()
             }
             Decision.None -> DetectorStats.lastDecision = "none"
         }

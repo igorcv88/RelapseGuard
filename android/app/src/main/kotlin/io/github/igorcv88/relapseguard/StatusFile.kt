@@ -77,6 +77,7 @@ object StatusFile {
                     .put("triggers", DetectorStats.triggers.get())
                     .put("test_triggers", DetectorStats.testTriggers.get())
                     .put("duplicates", DetectorStats.duplicates.get())
+                    .put("observed", DetectorStats.observed.get())
                     .put("last_decision", DetectorStats.lastDecision)
                     .put("last_decision_latency_ms", DetectorStats.lastDecisionLatencyMs.get())
                     .put("last_trigger_to_enforce_ms", DetectorStats.lastTriggerToEnforceMs.get()),

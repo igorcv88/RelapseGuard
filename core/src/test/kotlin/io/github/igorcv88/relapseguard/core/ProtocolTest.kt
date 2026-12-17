@@ -29,3 +29,23 @@ class ProtocolTest {
         assertIs<Decoded.Invalid>(SessionEventCodec.decode("not json"))
     }
 }
+
+/** D01: mesmos casos usados pelo coordenador Python (`ha/`), para garantir interoperabilidade. */
+class ProtocolInteropTest {
+    private val cases = org.json.JSONObject(java.io.File(System.getProperty("relapseguard.protocolCases")).readText()).getJSONArray("cases")
+
+    @Test fun sharedCasesDecodeIdenticallyAndValidOnesRoundTrip() {
+        assertEquals(true, cases.length() >= 20)
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val raw = if (c.has("raw")) c.getString("raw") else c.getJSONObject("event").toString()
+            val d = SessionEventCodec.decode(raw)
+            if (c.getBoolean("valid")) {
+                val ok = assertIs<Decoded.Ok>(d, c.getString("name"))
+                assertEquals(d, SessionEventCodec.decode(SessionEventCodec.encode(ok.event)), c.getString("name"))
+            } else {
+                assertEquals(Decoded.Invalid(c.getString("reason")), d, c.getString("name"))
+            }
+        }
+    }
+}

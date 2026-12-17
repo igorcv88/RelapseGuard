@@ -15,6 +15,8 @@ dependencies {
 }
 tasks.test {
     systemProperty("relapseguard.catalog", rootProject.file("catalog/services.json").absolutePath)
+    systemProperty("relapseguard.protocolCases", rootProject.file("protocol/fixtures/v1/cases.json").absolutePath)
+    inputs.file(rootProject.file("protocol/fixtures/v1/cases.json"))
     systemProperty("relapseguard.template", rootProject.file("android/app/src/main/assets/placeholder-template.apk").absolutePath)
 }
 detekt { config.setFrom(rootProject.file("detekt.yml")); buildUponDefaultConfig = true }
