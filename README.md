@@ -6,14 +6,14 @@ Não é diagnóstico, vigilância geral ou substituto de tratamento. Não promet
 
 ## Estado
 
-Planejamento e status por tarefa: [docs/BACKLOG.md](docs/BACKLOG.md), a referência única. Histórico e evidências: [docs/checkpoints.md](docs/checkpoints.md). Nada é declarado aprovado sem evidência física do aparelho.
+Planejamento e status por tarefa: [docs/BACKLOG.md](docs/BACKLOG.md), a referência única. Continuidade: [docs/HANDOFF.md](docs/HANDOFF.md). Histórico e evidências: [docs/checkpoints.md](docs/checkpoints.md). Nada é declarado aprovado sem evidência física do aparelho.
 
 | Componente | Estado |
 |---|---|
 | `core/`: sessão, política com carência, protocolo v1, catálogo, ledger, cobertura, placeholder, regras web, detector (perfis e motor de risco) | Implementado; testes JVM |
 | `catalog/services.json` | 19/20 pacotes e 21 domínios verificados em fontes oficiais; restantes `candidate` (nunca aplicados) |
 | `android/app`: gatilho manual, enforcer root, watchdog por eventos, placeholders, abandono de download, regras web, modo de teste | Suspensão, watchdog, placeholder, recusa de instalação, expiração e web sintética aprovados fisicamente; pendências no backlog |
-| Detector Accessibility + perfis conhecidos (C02–C04) | Implementado; validação física pendente (fixture social e modo `observe`) |
+| Detector Accessibility + perfis conhecidos (C02–C04) | Aprovado fisicamente com fixture sintética (cabeçalho, busca, negativo, privacidade); Instagram real (`observe`) e C05 pendentes |
 | `coordinator/`: protocolo v1, envelope autenticado, coordenador SQLite, portal da pessoa de confiança (passkey), ponte MQTT, adaptador AdGuard Home, add-on HAOS | Implementado e testado em CI; sem validação no HA real |
 | Sincronização Android (MQTT/TLS) e autoridade de recuperação (A07) verificada no aparelho | Implementado; validação física pendente |
 | `windows/`: serviço `rg-agent.exe`, `hosts` + política do Chrome, extensão MV3, Native Messaging, harness PowerShell | Implementado; testes .NET com os mesmos casos; validação física pendente |
