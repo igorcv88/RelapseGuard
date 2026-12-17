@@ -6,7 +6,7 @@
 #              com controles positivos, latência fria/morna decomposta, busca do detector com
 #              diagnóstico (C04-SEARCH) e perfil secundário (B1-06).
 #   b07cap     curto: só a captura dos resultados B07 (controles positivos + matriz; sessão de
-#              teste de 3 min só da fixture alvo). Sem latência fria/morna.
+#              teste de 5 min só da fixture alvo). Sem latência fria/morna.
 #   phcost     curto: custo da instalação pelo PM (--user 0 vs all; fixture e placeholder em cache),
 #              sem sessão; lê sem alterar as configurações do verificador de pacotes.
 #   searchopen curto: só a abertura da fixture de busca (am start, ciclo de vida, foco), sem detector.
@@ -108,7 +108,10 @@ not() { ! "$@"; }
 
 # -f 32 = FLAG_INCLUDE_STOPPED_PACKAGES: alcança o app mesmo antes da primeira abertura.
 reconcile() { am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_REC" </dev/null >/dev/null 2>&1; }
-start_test() { # MINUTOS [PACOTE] [DOMÍNIO]
+# Durações aceitas pelo HarnessReceiver (ALLOWED_MINUTES); o CI confere que as listas coincidem.
+TEST_MINUTES="2 5 15"
+start_test() { # MINUTOS [PACOTE] [DOMÍNIO]; status 64 se a duração não for aceita pelo receptor
+  case " $TEST_MINUTES " in *" $1 "*) ;; *) log "duração de teste $1 min não aceita pelo receptor ($TEST_MINUTES)"; return 64 ;; esac
   if [ -n "${3:-}" ]; then
     am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_TEST" --es package "${2:-$LAB_T}" --ei minutes "$1" --es domain "$3" </dev/null >/dev/null 2>&1
   else
@@ -139,6 +142,7 @@ resolve_ip() { "$CURL" -s -o /dev/null --max-time 8 -w '%{remote_ip}' "https://$
 flow() { jget flow; }
 test_pkg() { jget test_package; }
 # Sessão de teste (qualquer pacote de teste) vs. sessão real (sem pacote de teste).
+lab_session_on() { lab_session && [ "$(test_pkg)" = "$1" ]; } # sessão da suíte no pacote sintético dado
 lab_session() { [ "$(flow)" = LOCKED ] && [ -n "$(test_pkg)" ] && [ "$(test_pkg)" != null ]; }
 real_session() { [ "$(flow)" = LOCKED ] && { [ -z "$(test_pkg)" ] || [ "$(test_pkg)" = null ]; }; }
 det_field() { compact | grep -o '"detector":{[^}]*}' | grep -o "\"$1\":[^,}]*" | sed 's/^"[^"]*"://; s/"//g'; }
@@ -166,7 +170,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=5
+HARNESS_PROTOCOL=6
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -612,7 +616,11 @@ ph_latency() {
   lab_uninstall "$LAB_T"; r=$(lab_install 0 "$HERE/lab-target.apk")
   installed 0 "$LAB_T" || { result "B07-LAT-$1" INCONCLUSIVE 0 "fixture instalada" "$r" "pré-condição"; return 1; }
   [ "$1" = cold ] && ph_cache
-  start_test "${2:-2}"; wait_for 30 suspended 0 "$LAB_T" >/dev/null
+  # Pré-condições confirmadas antes de prosseguir; falha registrada na hora, sem outros timeouts.
+  pre() { result "B07-LAT-$1" INCONCLUSIVE 0 "sessão de teste ativa na fixture alvo e alvo suspenso" "$2 flow=$(flow) test_package=$(test_pkg) suspended=$(suspended 0 "$LAB_T" && echo yes || echo no)" "pré-condição"; }
+  start_test "${2:-2}" || { pre "$1" "start_test=recusado minutos=${2:-2}"; return 1; }
+  wait_for 20 lab_session_on "$LAB_T" >/dev/null || { pre "$1" "sessao=nao_iniciada"; return 1; }
+  wait_for 30 suspended 0 "$LAB_T" >/dev/null || { pre "$1" "suspensao=ausente"; return 1; }
   t0=$(now_ms)
   timeout 60 cmd package uninstall "$LAB_T" </dev/null >/dev/null 2>&1
   pm=$(wait_for 60 is_placeholder "$LAB_T") && st=PASS || st=FAIL
@@ -701,10 +709,10 @@ reg5() {
   ph_latency warm && b07_release    # latência morna (APK do placeholder em cache)
   lab_uninstall "$LAB_T"
 }
-# Modo curto b07cap: só controles + matriz (sessão de teste de 3 min só da fixture), sem latência fria/morna.
+# Modo curto b07cap: só controles + matriz (sessão de teste de 5 min só da fixture), sem latência fria/morna.
 reg5cap() {
   b07_controls || return
-  ph_latency cap 3 || return
+  ph_latency cap 5 || return
   b07_matrix; b07_release
   lab_uninstall "$LAB_T"
 }

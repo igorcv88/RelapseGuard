@@ -185,5 +185,7 @@ jobs:
           compression-level: 0
       - name: Shellcheck device scripts
         run: shellcheck -s sh device/android/*.sh
+      - name: Harness test durations accepted by HarnessReceiver
+        run: sh device/android/check-harness-minutes.sh
       - name: Catalog package list
         run: python3 -I device/android/catalog-packages.py catalog/services.json > /dev/null

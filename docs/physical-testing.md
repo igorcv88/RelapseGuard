@@ -1,4 +1,4 @@
-# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2, protocolo 5)
+# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2, protocolo 6)
 
 Execução automática, sem ADB e sem reboot, com cerca de 12 min no `regress` (modos curtos: 1–6 min). Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
@@ -31,18 +31,17 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Rodada atual (`5814c36` validado): modos curtos, harness protocolo 5
+## Rodada atual (`73cd615` validado): só `b07cap`, harness protocolo 6
 
-Não repetir a suíte inteira. H05 aprovado; C02-01, C02-PRIV, C03-ENABLE e C03-RESTORE já passaram de novo. Pendências: a captura dos resultados B07 e a abertura da fixture de busca (C04-SEARCH). Rodar, nesta ordem e fora de sessão real:
+Aprovados em `73cd615` e não repetidos: `searchopen`, `search` (C04-SEARCH), `phcost` (medição registrada), controles B07, H01/H05, C02/C03. Falta só a matriz B07, que não rodou porque o `b07cap` pedia uma sessão de 3 min, duração que o receptor não aceita (2, 5 ou 15). Agora usa 5 min e só prossegue com sessão de teste ativa na fixture alvo e alvo suspenso; senão registra a pré-condição na hora.
 
 ```sh
-su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh searchopen"   # ~1 min, sem detector
-su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh b07cap"       # ~6 min, sessão de teste de 3 min só da fixture
-su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh phcost"       # ~3 min, sem sessão
-su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh search"       # só se searchopen passar
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh b07cap"       # ~8 min, sessão de teste de 5 min só da fixture
 ```
 
-Cada execução sobrescreve o JSON: envie o relatório após cada modo (ou renomeie entre eles). Tela ligada e **desbloqueada** durante `searchopen`/`search`; o harness só acende a tela (`KEYCODE_WAKEUP`), nunca desbloqueia.
+Fora de sessão real. Não é preciso tocar no aparelho.
+
+Referência dos modos curtos:
 
 | Modo | Casos | Critério |
 |---|---|---|
@@ -55,7 +54,7 @@ Cada execução sobrescreve o JSON: envie o relatório após cada modo (ou renom
 
 Captura (B07/C04): stdout, stderr e código de saída de cada `cmd package install` e `am start -W` ficam íntegros em `/data/local/tmp/rg-harness/ev/` e no campo estruturado `metrics` de cada resultado (sem truncamento). A classificação lê todas as linhas, usa `grep -E` (o `\|` em BRE não existe no regex do bionic) e distingue `success`, `rejected`, `timeout` (124/137/143), `conflict` e `no_evidence`. Latências (`B07-LAT-*`) trazem `timing_placeholder` completo em `metrics`.
 
-## Modo `regress` (harness protocolo 5)
+## Modo `regress` (harness protocolo 6)
 
 Mesma composição da rodada anterior, com a captura nova. Só usar se os modos curtos não bastarem.
 
