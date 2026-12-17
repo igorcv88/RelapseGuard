@@ -1,5 +1,19 @@
 # Checkpoints
 
+## M3 / Windows — 17/12/2026 · validação física Windows 11 Home (E02, E03, E07)
+
+**Commits (`dev/m3-validation`):** `829e6a9` (incorporado da `ccr-10617433-93kfgu`), `44d6116`, `6918ff6`, `5d04e24`, `091fb06`. CI verde nos 3 jobs (run `50103347140`).
+
+**Defeitos corrigidos a partir da validação física:**
+- **IPC (`windows/src/Agent/Ipc.cs`, `44d6116`):** `rg-agent status` retornava vazio porque `Ipc.Call` usava `TokenImpersonationLevel.Identification` (insuficiente para `CheckTokenMembership` em `WindowsPrincipal.IsInRole`) e `Ipc.Handle` silenciava exceções sem flush/drain. Corrigido para `TokenImpersonationLevel.Impersonation`, `WindowsIdentity.GetCurrent(ifImpersonating: true)`, `FlushAsync`/`WaitForPipeDrain` e registro sanitizado de `last_ipc_error`.
+- **Harness (`windows/harness/rg-harness.ps1`, protocolo 2, `6918ff6`/`5d04e24`/`091fb06`):** preflight rejeita JSON vazio de `status` (evita falso positivo de `@($null.blocked).Count == 1`); `W-HOSTS-RESOLVE` verifica `Resolve-DnsName` (`0.0.0.0`) e controle `example.org` (`GetAddrInfoW` retorna `WSANO_DATA` para `0.0.0.0` no Windows 11); `W-CHROME-POLICY` usa `--do-not-de-elevate` (evita *de-elevation* silenciosa do Chrome sob shell elevado) e testa `example.net` (RFC 2606) com `hosts` temporariamente removido, isolando `HKLM\SOFTWARE\Policies\Google\Chrome\URLBlocklist` (faixa `7701–7899`) e confirmando o controle `example.org`.
+
+**Evidência física (`091fb06`, Windows 11 Home Single Language, protocolo 2, `build_match=true`):**
+- Desinstalação limpa em `READY` (`uninstall exit=0`) e reinstalação (`install exit=0`).
+- **10 PASS / 0 FAIL / 1 SKIP:** `W-SVC-STOP` (21 ms), `W-SVC-CONFIG` (`exit=5`), `W-KILL` (reinício em 5 598 ms), `W-APPLY` (36 ms), `W-HOSTS-RESOLVE` (`rdns=0.0.0.0`, controle `example.org` preservado), `W-UNINSTALL-GATE` (`exit=3`), `W-CHROME-POLICY` (`policy_only_blocked=True`, `hosts_present=False`, `ctrl_ok=True`), `W-TAMPER-HOSTS` (27 527 ms), `W-TAMPER-POLICY` (29 822 ms), `W-RESTORE` (90 148 ms). `W-EXTENSION` SKIP (`extension=unknown`).
+
+**Não validado:** extensão Chrome (`W-EXTENSION` / E04), gatilhos web (E05), sincronização MQTT com HAOS (E06), concessão A07 `uninstall_agent`, persistência após reinício real do Windows, add-on HAOS/AdGuard/gateway (D03–D08) e pendências Android (C03 real, C05, B04 usuário 150).
+
 ## Lote 2 — 17/12/2026 · coordenador, custódia, LAN, sincronização Android e agente Windows
 
 **Validação do Lote 1 (`a0d2241`).** 16 PASS / 1 FAIL (C04-SEARCH) / 1 SKIP (B1-06). Aprovados: B1-01 (80 ms), B1-04 (2 350 ms), B2-01 (13 740 + 1 670 ms), B2-01-reinstall, B2-02s (1 110 ms), B2-03, B1-02, B3-01, B3-02, C03-ENABLE, C02-01, C02-PRIV, C04-NEG, C04-HEADER (880 ms; decisão 158 ms, enforce 785 ms), C04-RESTORE, C03-RESTORE. Circunstância: o preflight registrou `0.2.0-b2` e hash divergente porque o harness começou durante a atualização; resultados aceitos e o preflight corrigido (H05).

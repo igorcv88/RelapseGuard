@@ -40,7 +40,7 @@ capacidade abaixo está confirmada**; nada foi assumido de outros modelos.
 |---|---|---|
 | Reserva DHCP (IP fixo do HAOS) | não verificado | Interface do gateway → LAN/DHCP: existe lista de IPs reservados? |
 | DNS personalizado entregue por DHCPv4 | não verificado | LAN/DHCP: campo "DNS primário/secundário" editável? |
-| IPv6 na LAN (RA/RDNSS, DHCPv6) | não verificado | Em um cliente: `ipconfig /all` (Windows) mostra endereço `2xxx:` e DNS IPv6? |
+| IPv6 na LAN (RA/RDNSS, DHCPv6) | parcial (cliente Windows sem IPv6 global/DNS IPv6) | Em um cliente: `ipconfig /all` (Windows) mostra endereço `2xxx:` e DNS IPv6? (Verificado em 17/12 no cliente Windows: sem endereço global `2xxx:`/`3xxx:` nem DNS IPv6 não site-local; confirmar na interface do gateway) |
 | DNS IPv6 personalizado | não verificado | Seção IPv6/LAN: campo de DNS editável ou só automático? |
 | Desligar DHCP da LAN | não verificado | LAN/DHCP: opção de desativar servidor DHCP? |
 
