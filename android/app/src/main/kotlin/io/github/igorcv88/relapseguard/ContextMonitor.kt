@@ -155,13 +155,13 @@ class ContextMonitor : AccessibilityService() {
     }
 
     /**
-     * Rótulos não editáveis no quarto superior da janela, com limite de nós visitados.
-     * Filhos não roláveis entram antes de containers roláveis para que a barra superior (Toolbar)
-     * desenhada sobre o feed/RecyclerView seja inspecionada primeiro.
+     * Rótulos não editáveis na faixa superior da janela (barra de ações/cabeçalho de perfil ou
+     * conversa, ~1/6 superior), ignorando listas roláveis (feed, stories, resultados de busca)
+     * para evitar falsos positivos sem bloquear ViewPager de navegação entre telas.
      */
     private fun headerLabels(root: AccessibilityNodeInfo, isRealIg: Boolean): List<String> {
         val window = Rect().also(root::getBoundsInScreen)
-        val limit = window.top + window.height() / 4
+        val limit = window.top + window.height() / HEADER_BAND_DIVISOR
         val out = ArrayList<String>()
         val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
         var visited = 0
@@ -169,6 +169,7 @@ class ContextMonitor : AccessibilityService() {
         while (queue.isNotEmpty() && visited < MAX_NODES) {
             val n = queue.removeFirst()
             visited++
+            if (isContentList(n)) continue
             n.getBoundsInScreen(r)
             if (r.top > limit || r.bottom <= window.top) continue
             if (!n.isEditable && n.isVisibleToUser) {
@@ -181,10 +182,16 @@ class ContextMonitor : AccessibilityService() {
         return out
     }
 
+    private fun isContentList(node: AccessibilityNodeInfo): Boolean {
+        val cls = node.className?.toString().orEmpty()
+        return "RecyclerView" in cls || "ListView" in cls || "GridView" in cls || "HorizontalScrollView" in cls
+    }
+
     private fun enqueueChildren(parent: AccessibilityNodeInfo, queue: ArrayDeque<AccessibilityNodeInfo>) {
         val scrollable = ArrayList<AccessibilityNodeInfo>()
         for (i in 0 until parent.childCount) {
             val child = parent.getChild(i) ?: continue
+            if (isContentList(child)) continue
             if (child.isScrollable) scrollable.add(child) else queue.add(child)
         }
         queue.addAll(scrollable)
@@ -204,6 +211,7 @@ class ContextMonitor : AccessibilityService() {
         private const val DEBOUNCE_MS = 150L
         private const val MAX_NODES = 600
         private const val MAX_EVENT_TEXT = 64
+        private const val HEADER_BAND_DIVISOR = 6
         const val LAB_SOCIAL = "io.github.igorcv88.relapseguard.lab.social"
 
         fun component(pkg: String) = "$pkg/${ContextMonitor::class.java.name}"
