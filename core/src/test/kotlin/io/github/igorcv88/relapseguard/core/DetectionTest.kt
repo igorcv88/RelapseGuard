@@ -71,4 +71,18 @@ class DetectionTest {
         val d = e.evaluate(ContextSignal(lab, ContextKind.SEARCH, setOf("lab_profile"), "lab-w", 0), r, dg)
         assertTrue(d is Decision.Trigger && d.test)
     }
+
+    @Test fun contextInvalidationClearsDedupeInSingleActivityAppsAndSupportsCompose() {
+        val e = engine()
+        val r = reg("someone.real")
+        val s = ContextSignal(ig, ContextKind.HEADER, setOf("someone.real"), "ig:1:HEADER", 0)
+        assertIs<Decision.Trigger>(e.evaluate(s, r, dg))
+        assertIs<Decision.Duplicate>(e.evaluate(s.copy(elapsedMs = 1_000), r, dg))
+        assertEquals(1, e.invalidatePackage(ig))
+        assertEquals(0, e.invalidatePackage(ig))
+        assertIs<Decision.Trigger>(e.evaluate(s.copy(elapsedMs = 2_000), r, dg))
+        val comp = ContextSignal(ig, ContextKind.COMPOSE, setOf("someone.real"), "ig:1:COMPOSE", 3_000)
+        val cd = e.evaluate(comp, r, dg)
+        assertTrue(cd is Decision.Trigger && cd.kind == ContextKind.COMPOSE)
+    }
 }

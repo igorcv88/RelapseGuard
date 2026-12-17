@@ -1,4 +1,4 @@
-# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2, protocolo 6)
+# Roteiro de validação física · Android (C02–C07 + B13, protocolo 7)
 
 Execução automática, sem ADB e sem reboot, com cerca de 12 min no `regress` (modos curtos: 1–6 min). Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
@@ -31,7 +31,19 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Rodada atual (`73cd615` validado): só `b07cap`, harness protocolo 6
+## Rodada atual (protocolo 7): diagnóstico agrupado `igdiag` (B13 + Instagram real)
+
+Executa em uma única rodada, fora de sessão real e sem disparar restrições reais no Instagram:
+1. **Automatizado (sem toque, ~3 min):** `B13-A11Y-DROP` (queda de acessibilidade detectada no `status.json`), `B13-KILL` (`kill -9` durante teste sintético de 2 min na fixture `lab.target`, preservando suspensão e recuperando o processo) e `B13-ESSENTIAL` (serviços essenciais preservados).
+2. **Interativo no Instagram real (4 passos curtos, ~2 min):** informa em tempo de execução uma conta pública institucional/de marca (nunca pessoa, nunca gravada em arquivo ou log). Coleta `C03-REAL-FEED`, `C03-REAL-SEARCH`, `C03-REAL-HEADER`, `C03-REAL-INVALIDATE` (C06) e `C03-REAL-NOACTION`, com métricas estruturais sanitizadas (`ig_events`, `header_signals`, `text_events`, `search_signals`, `compose_signals`, `observed_header/search/compose`, `ig_root_mismatch`, `ig_empty_candidates`, `ig_nodes_limit_hit`, `context_invalidations`).
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh igdiag"
+```
+
+Ao final, envie `/sdcard/Download/RelapseGuard_Physical_Validation.json`.
+
+## Rodada anterior (`73cd615` / `f6fa9f1` validados): `b07cap` (já aprovado, não repetir)
 
 Aprovados em `73cd615` e não repetidos: `searchopen`, `search` (C04-SEARCH), `phcost` (medição registrada), controles B07, H01/H05, C02/C03. Falta só a matriz B07, que não rodou porque o `b07cap` pedia uma sessão de 3 min, duração que o receptor não aceita (2, 5 ou 15). Agora usa 5 min e só prossegue com sessão de teste ativa na fixture alvo e alvo suspenso; senão registra a pré-condição na hora.
 

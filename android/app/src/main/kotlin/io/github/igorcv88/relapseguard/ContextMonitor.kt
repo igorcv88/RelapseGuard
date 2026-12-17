@@ -24,6 +24,7 @@ class ContextMonitor : AccessibilityService() {
     private lateinit var thread: HandlerThread
     private lateinit var handler: Handler
     private var pending = false
+    private var lastWindowClass: String? = null
 
     override fun onServiceConnected() {
         thread = HandlerThread("rg-context").apply { start() }
@@ -35,32 +36,83 @@ class ContextMonitor : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         DetectorStats.events.incrementAndGet()
         val pkg = event.packageName?.toString() ?: return
-        val kind = when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> ContextKind.SEARCH.also { DetectorStats.textEvents.incrementAndGet() }
-            else -> ContextKind.HEADER
+        if (pkg != LAB_SOCIAL) DetectorStats.igEvents.incrementAndGet()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val cls = event.className?.toString()
+            if (cls != null && cls != lastWindowClass) {
+                lastWindowClass = cls
+                invalidate(pkg)
+            }
         }
         val t0 = SystemClock.elapsedRealtime()
-        // Agrupa rajadas de eventos de conteúdo: uma leitura por intervalo curto.
+        val (kind, eventTexts) = classifyEvent(event)
         if (kind == ContextKind.HEADER) {
             if (pending) return
             pending = true
-            handler.postDelayed({ pending = false; inspect(pkg, kind, t0) }, DEBOUNCE_MS)
+            handler.postDelayed({ pending = false; inspect(pkg, kind, emptyList(), t0) }, DEBOUNCE_MS)
         } else {
-            handler.post { inspect(pkg, kind, t0) }
+            handler.post { inspect(pkg, kind, eventTexts, t0) }
         }
     }
 
-    private fun inspect(pkg: String, kind: ContextKind, t0: Long) {
+    private fun classifyEvent(event: AccessibilityEvent): Pair<ContextKind, List<String>> {
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) {
+            return ContextKind.HEADER to emptyList()
+        }
+        val src = event.source
+        val viewId = src?.viewIdResourceName?.lowercase().orEmpty()
+        val isComposer = ("composer" in viewId || "message" in viewId) && "search" !in viewId
+        if (isComposer) return ContextKind.COMPOSE to emptyList()
+        if (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            DetectorStats.textEvents.incrementAndGet()
+            val texts = extractEventTexts(event, src)
+            return ContextKind.SEARCH to texts
+        }
+        return ContextKind.HEADER to emptyList()
+    }
+
+    private fun extractEventTexts(event: AccessibilityEvent, src: AccessibilityNodeInfo?): List<String> {
+        if (event.isPassword || src?.isPassword == true) return emptyList()
+        val out = ArrayList<String>(2)
+        val joined = event.text.joinToString(" ").trim()
+        if (joined.isNotEmpty() && joined.length <= MAX_EVENT_TEXT) out.add(joined)
+        val srcText = src?.takeIf { it.isEditable && !it.isPassword }?.text?.toString()?.trim().orEmpty()
+        if (srcText.isNotEmpty() && srcText.length <= MAX_EVENT_TEXT && srcText != joined) out.add(srcText)
+        return out
+    }
+
+    private fun inspect(pkg: String, kind: ContextKind, eventTexts: List<String>, t0: Long) {
         val root = rootInActiveWindow ?: return
-        if (root.packageName?.toString() != pkg) return
+        val isRealIg = pkg != LAB_SOCIAL
+        if (root.packageName?.toString() != pkg) {
+            if (isRealIg) DetectorStats.igRootMismatch.incrementAndGet()
+            return
+        }
         val windowKey = "$pkg:${root.windowId}:${kind.name}"
-        val labels = if (kind == ContextKind.SEARCH) focusedSearch(root) else headerLabels(root)
+        val labels = if (kind == ContextKind.SEARCH) eventTexts + focusedSearch(root) else headerLabels(root, isRealIg)
         val candidates = CandidateExtractor.fromLabels(labels)
-        if (candidates.isEmpty()) return
-        DetectorStats.signals.incrementAndGet()
-        if (kind == ContextKind.SEARCH) DetectorStats.searchSignals.incrementAndGet()
+        if (candidates.isEmpty()) {
+            if (isRealIg) DetectorStats.igEmptyCandidates.incrementAndGet()
+            if (kind == ContextKind.HEADER) invalidate(pkg)
+            return
+        }
+        recordSignal(kind)
         val decision = Enforcer.get(this).evaluateRisk(ContextSignal(pkg, kind, candidates, windowKey, SystemClock.elapsedRealtime()))
         DetectorStats.lastDecisionLatencyMs.set(SystemClock.elapsedRealtime() - t0)
+        handleDecision(pkg, kind, decision, t0)
+    }
+
+    private fun recordSignal(kind: ContextKind) {
+        DetectorStats.signals.incrementAndGet()
+        when (kind) {
+            ContextKind.HEADER -> DetectorStats.headerSignals.incrementAndGet()
+            ContextKind.SEARCH -> DetectorStats.searchSignals.incrementAndGet()
+            ContextKind.COMPOSE -> DetectorStats.composeSignals.incrementAndGet()
+        }
+    }
+
+    private fun handleDecision(pkg: String, kind: ContextKind, decision: Decision, t0: Long) {
         when (decision) {
             is Decision.Trigger -> {
                 DetectorStats.lastDecision = "trigger:${decision.kind.name.lowercase()}"
@@ -75,11 +127,26 @@ class ContextMonitor : AccessibilityService() {
             }
             is Decision.Observed -> {
                 // Validação na versão real do app com perfil de teste: nenhuma ação.
-                DetectorStats.lastDecision = "observed:${decision.kind.name.lowercase()}"
+                val k = decision.kind.name.lowercase()
+                DetectorStats.lastDecision = "observed:$k"
+                DetectorStats.lastObservedKind = k
                 DetectorStats.observed.incrementAndGet()
+                when (decision.kind) {
+                    ContextKind.HEADER -> DetectorStats.observedHeader.incrementAndGet()
+                    ContextKind.SEARCH -> DetectorStats.observedSearch.incrementAndGet()
+                    ContextKind.COMPOSE -> DetectorStats.observedCompose.incrementAndGet()
+                }
             }
-            Decision.None -> DetectorStats.lastDecision = "none"
+            Decision.None -> {
+                DetectorStats.lastDecision = "none"
+                if (kind == ContextKind.HEADER) invalidate(pkg)
+            }
         }
+    }
+
+    private fun invalidate(pkg: String) {
+        val cleared = Enforcer.get(this).invalidateRiskContext(pkg)
+        if (cleared > 0) DetectorStats.contextInvalidations.addAndGet(cleared)
     }
 
     private fun focusedSearch(root: AccessibilityNodeInfo): List<String> {
@@ -87,8 +154,12 @@ class ContextMonitor : AccessibilityService() {
         return if (f.isEditable && !f.isPassword) listOfNotNull(f.text?.toString()) else emptyList()
     }
 
-    /** Rótulos não editáveis no quarto superior da janela, com limite de nós visitados. */
-    private fun headerLabels(root: AccessibilityNodeInfo): List<String> {
+    /**
+     * Rótulos não editáveis no quarto superior da janela, com limite de nós visitados.
+     * Filhos não roláveis entram antes de containers roláveis para que a barra superior (Toolbar)
+     * desenhada sobre o feed/RecyclerView seja inspecionada primeiro.
+     */
+    private fun headerLabels(root: AccessibilityNodeInfo, isRealIg: Boolean): List<String> {
         val window = Rect().also(root::getBoundsInScreen)
         val limit = window.top + window.height() / 4
         val out = ArrayList<String>()
@@ -99,14 +170,24 @@ class ContextMonitor : AccessibilityService() {
             val n = queue.removeFirst()
             visited++
             n.getBoundsInScreen(r)
-            if (r.top > limit) continue
+            if (r.top > limit || r.bottom <= window.top) continue
             if (!n.isEditable && n.isVisibleToUser) {
                 n.text?.toString()?.let(out::add)
                 n.contentDescription?.toString()?.let(out::add)
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
+            enqueueChildren(n, queue)
         }
+        if (visited >= MAX_NODES && isRealIg) DetectorStats.igNodesLimitHit.incrementAndGet()
         return out
+    }
+
+    private fun enqueueChildren(parent: AccessibilityNodeInfo, queue: ArrayDeque<AccessibilityNodeInfo>) {
+        val scrollable = ArrayList<AccessibilityNodeInfo>()
+        for (i in 0 until parent.childCount) {
+            val child = parent.getChild(i) ?: continue
+            if (child.isScrollable) scrollable.add(child) else queue.add(child)
+        }
+        queue.addAll(scrollable)
     }
 
     override fun onInterrupt() = Unit
@@ -114,12 +195,15 @@ class ContextMonitor : AccessibilityService() {
     override fun onDestroy() {
         if (::thread.isInitialized) thread.quitSafely()
         DetectorStats.connectedAtElapsed = 0
+        DetectorStats.disconnects.incrementAndGet()
+        runCatching { Enforcer.get(this).reconcileAsync("detector-disconnected") }
         super.onDestroy()
     }
 
     companion object {
         private const val DEBOUNCE_MS = 150L
-        private const val MAX_NODES = 400
+        private const val MAX_NODES = 600
+        private const val MAX_EVENT_TEXT = 64
         const val LAB_SOCIAL = "io.github.igorcv88.relapseguard.lab.social"
 
         fun component(pkg: String) = "$pkg/${ContextMonitor::class.java.name}"

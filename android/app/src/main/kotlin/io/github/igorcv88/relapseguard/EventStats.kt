@@ -12,6 +12,8 @@ object EventStats {
     val counts = ConcurrentHashMap<String, Int>()
     val sessionsAbandoned = AtomicInteger()
     val sessionAbandonFailures = AtomicInteger()
+    val watchdogStarts = AtomicInteger()
+    val watchdogRestarts = AtomicInteger()
     @Volatile var mode: String = "not_registered"
     @Volatile var registeredAtElapsed: Long = 0
     @Volatile private var firstPendingAt: Long = 0

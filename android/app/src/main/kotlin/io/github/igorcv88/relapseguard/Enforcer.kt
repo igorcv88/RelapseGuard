@@ -110,6 +110,10 @@ class Enforcer private constructor(private val app: Context) {
     @Synchronized
     fun evaluateRisk(signal: ContextSignal): Decision = risk.evaluate(signal, profiles, ProfileKey)
 
+    /** C06: invalida vereditos anteriores ao mudar de contexto/tela no mesmo pacote. */
+    @Synchronized
+    fun invalidateRiskContext(pkg: String): Int = risk.invalidatePackage(pkg)
+
     /**
      * C04: gatilho do detector. Perfil real inicia a sessão completa (RISK_TRIGGER/KNOWN_PROFILE);
      * perfil de teste inicia somente o teste curto sobre a fixture social de laboratório.

@@ -7,18 +7,32 @@ import java.util.concurrent.atomic.AtomicLong
 object DetectorStats {
     @Volatile var connectedAtElapsed: Long = 0
     @Volatile var lastDecision: String = "none"
+    @Volatile var lastObservedKind: String = "none"
     val events = AtomicInteger()
+    val igEvents = AtomicInteger()
 
     /** Eventos TYPE_VIEW_TEXT_CHANGED recebidos de pacotes monitorados (prova de recepção da busca). */
     val textEvents = AtomicInteger()
+    val headerSignals = AtomicInteger()
     val searchSignals = AtomicInteger()
+    val composeSignals = AtomicInteger()
     val signals = AtomicInteger()
     val triggers = AtomicInteger()
     val testTriggers = AtomicInteger()
     val duplicates = AtomicInteger()
 
-    /** Perfil de teste reconhecido em app real (modo observação, sem ação). */
+    /** Perfil de teste reconhecido em app real (modo observação, sem ação), separado por tipo. */
     val observed = AtomicInteger()
+    val observedHeader = AtomicInteger()
+    val observedSearch = AtomicInteger()
+    val observedCompose = AtomicInteger()
+
+    /** Diagnóstico estrutural sanitizado (somente contadores; nenhum texto ou handle). */
+    val igRootMismatch = AtomicInteger()
+    val igEmptyCandidates = AtomicInteger()
+    val igNodesLimitHit = AtomicInteger()
+    val contextInvalidations = AtomicInteger()
+    val disconnects = AtomicInteger()
 
     /** Do evento de acessibilidade até a decisão do motor de risco. */
     val lastDecisionLatencyMs = AtomicLong(-1)
