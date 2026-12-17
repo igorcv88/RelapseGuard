@@ -130,7 +130,7 @@ public sealed class AgentEngine(Func<string> newId)
     }
 
     public static bool ValidTestDomain(string d) =>
-        System.Text.RegularExpressions.Regex.IsMatch(d, @"^[a-z0-9-]{1,40}\.(example|test)$");
+        d is "example.net" || System.Text.RegularExpressions.Regex.IsMatch(d, @"^[a-z0-9-]{1,40}\.(example|test)$");
 
     /// <summary>Teste do harness: só um domínio reservado, 2–15 min, nunca publicado ao coordenador.</summary>
     public bool StartTest(AgentState s, Clock c, string domain, int minutes)
