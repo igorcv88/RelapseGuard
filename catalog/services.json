@@ -1,7 +1,7 @@
 {
   "catalog_version": 1,
   "revised_on": "2026-12-17",
-  "_comment": "Semente. Todo identificador e candidate: nao verificado, nunca aplicado. Promover a official (fonte + data) ou observed_local (aparelho autorizado) antes de usar.",
+  "_comment": "Pacotes 'official': ficha da Play Store com titulo, desenvolvedor e package ID conferidos (busca web e coleta no aparelho, 2026-12-17). Dominios 'official': site oficial ou contato do desenvolvedor na ficha. 'candidate' nunca e aplicado.",
   "services": [
     {
       "id": "instagram",
@@ -9,17 +9,17 @@
       "packages": [
         {
           "id": "com.instagram.android",
-          "evidence": "candidate"
+          "evidence": "official"
         },
         {
           "id": "com.instagram.lite",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "instagram.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         },
         {
@@ -29,7 +29,7 @@
         },
         {
           "host": "ig.me",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         },
         {
@@ -43,8 +43,13 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.instagram.android",
+        "https://play.google.com/store/apps/details?id=com.instagram.lite",
+        "device Play listing links (help/privacycenter.instagram.com)",
+        "https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/messaging-api/ig-me"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "grindr",
@@ -52,13 +57,13 @@
       "packages": [
         {
           "id": "com.grindrapp.android",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "grindr.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -67,8 +72,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.grindrapp.android",
+        "Play listing contact help@grindr.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "scruff",
@@ -76,13 +84,13 @@
       "packages": [
         {
           "id": "com.appspot.scruffapp",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "scruff.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -91,8 +99,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.appspot.scruffapp",
+        "https://www.scruff.com/"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "hornet",
@@ -100,18 +111,18 @@
       "packages": [
         {
           "id": "com.hornet.android",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "hornet.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         },
         {
           "host": "hornetapp.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -120,8 +131,12 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.hornet.android",
+        "https://hornet.com/",
+        "https://hornetapp.com/about"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "tinder",
@@ -129,18 +144,18 @@
       "packages": [
         {
           "id": "com.tinder",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "tinder.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         },
         {
           "host": "gotinder.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -149,8 +164,12 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.tinder",
+        "https://tinder.com/",
+        "https://www.gotinder.com/login"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "bumble",
@@ -158,13 +177,13 @@
       "packages": [
         {
           "id": "com.bumble.app",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "bumble.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -173,8 +192,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.bumble.app",
+        "https://bumble.com/"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "badoo",
@@ -182,13 +204,13 @@
       "packages": [
         {
           "id": "com.badoo.mobile",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "badoo.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -197,8 +219,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.badoo.mobile",
+        "https://badoo.com/"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "hinge",
@@ -206,13 +231,13 @@
       "packages": [
         {
           "id": "co.hinge.app",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "hinge.co",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -221,8 +246,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=co.hinge.app",
+        "https://hinge.co/download-2"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "happn",
@@ -230,13 +258,13 @@
       "packages": [
         {
           "id": "com.ftw_and_co.happn",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "happn.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -245,8 +273,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.ftw_and_co.happn",
+        "Play listing contact support@happn.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "feeld",
@@ -254,13 +285,13 @@
       "packages": [
         {
           "id": "co.feeld",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "feeld.co",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -269,8 +300,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=co.feeld",
+        "https://feeld.co/"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "okcupid",
@@ -278,13 +312,13 @@
       "packages": [
         {
           "id": "com.okcupid.okcupid",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "okcupid.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -293,8 +327,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.okcupid.okcupid",
+        "Play listing contact support@okcupid.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "her",
@@ -302,13 +339,13 @@
       "packages": [
         {
           "id": "com.weareher.her",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "weareher.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -317,17 +354,25 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.weareher.her",
+        "Play listing contact support@weareher.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "taimi",
       "category": "dating",
-      "packages": [],
+      "packages": [
+        {
+          "id": "com.takimi.android",
+          "evidence": "official"
+        }
+      ],
       "domains": [
         {
           "host": "taimi.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -336,8 +381,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.takimi.android",
+        "https://taimi.com/"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "plenty_of_fish",
@@ -345,13 +393,13 @@
       "packages": [
         {
           "id": "com.pof.android",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "pof.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -360,8 +408,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.pof.android",
+        "Play listing contact mobile@pof.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "romeo",
@@ -369,7 +420,7 @@
       "packages": [
         {
           "id": "com.planetromeo.android.app",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
@@ -389,8 +440,10 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.planetromeo.android.app"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "jackd",
@@ -398,13 +451,13 @@
       "packages": [
         {
           "id": "mobi.jackd.android",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "jackd.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -413,8 +466,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=mobi.jackd.android",
+        "Play listing contact support@jackd.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "coffee_meets_bagel",
@@ -422,13 +478,13 @@
       "packages": [
         {
           "id": "com.coffeemeetsbagel",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "coffeemeetsbagel.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -437,8 +493,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.coffeemeetsbagel",
+        "Play listing contact contact@coffeemeetsbagel.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "lovoo",
@@ -470,13 +529,13 @@
       "packages": [
         {
           "id": "com.match.android.matchmobile",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "match.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -485,8 +544,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.match.android.matchmobile",
+        "Play listing contact customercare@support.match.com"
+      ],
+      "verified_on": "2026-12-17"
     },
     {
       "id": "boo",
@@ -494,13 +556,13 @@
       "packages": [
         {
           "id": "enterprises.dating.boo",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "boo.world",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -509,8 +571,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=enterprises.dating.boo",
+        "Play listing contact hello@boo.world"
+      ],
+      "verified_on": "2026-12-17"
     }
   ]
 }

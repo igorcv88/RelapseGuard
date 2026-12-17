@@ -2,8 +2,9 @@
 # RelapseGuard — harness de validação física (B1.1/B2/B3). Executa no próprio aparelho, como root.
 #
 # Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [regress|run|play|preflight|cleanup]"
-#   regress    (padrão) só as pendências: eventos (B1-04), placeholder pós-remoção (B2-01),
-#              multipart (B2-03), identidade do placeholder, web/rede (B3) e perfil secundário.
+#   regress    (padrão) só as pendências: B2-01 com correlação de status, download por sessão
+#              (B2-02s), multipart (B2-03), eventos (B1-04), web (B3) e perfil secundário.
+#              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
 #   preflight  somente leitura.
@@ -36,7 +37,9 @@ MODE=regress
 ACT_TEST=$APP.harness.START_TEST
 ACT_REC=$APP.harness.RECONCILE
 
-log() { echo "[rg] $*" >&2; }
+log() { echo "[rg $(awk '{printf "%d", $1}' /proc/uptime)s] $*" >&2; }
+step() { STEP=$((STEP + 1)); log "($STEP) $*"; }
+STEP=0
 now_ms() { awk '{printf "%d", $1 * 1000}' /proc/uptime; }
 clean() { printf '%s' "$1" | tr -d '"\\\t' | tr '\n' ' ' | cut -c1-300; }
 
@@ -50,9 +53,9 @@ CUR=$RES
 
 # ---------- observação ----------
 installed() { cmd package list packages --user "$1" "$2" </dev/null 2>/dev/null | grep -qx "package:$2"; }
-user_line() { dumpsys package "$2" </dev/null 2>/dev/null | grep -E "^ +User $1:" | head -1; }
+user_line() { timeout 20 dumpsys package "$2" </dev/null 2>/dev/null | grep -E "^ +User $1:" | head -1; }
 suspended() { user_line "$1" "$2" | grep -q 'suspended=true'; }
-vname() { dumpsys package "$1" </dev/null 2>/dev/null | sed -n 's/^ *versionName=//p' | head -1; }
+vname() { timeout 20 dumpsys package "$1" </dev/null 2>/dev/null | sed -n 's/^ *versionName=//p' | head -1; }
 is_placeholder() { [ "$(vname "$1")" = "$PH_MARK" ]; }
 jget() { sed -n "s/^  \"$1\": \"\{0,1\}\([^\",]*\)\"\{0,1\},\{0,1\}$/\1/p" "$STATUS" 2>/dev/null | head -1; }
 cov() { sed -n "s/^    \"$1\": \"\([A-Z_]*\)\".*/\1/p" "$STATUS" 2>/dev/null | head -1; }
@@ -80,6 +83,14 @@ start_test() { # MINUTOS [PACOTE] [DOMÍNIO]
     am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_TEST" --es package "${2:-$LAB_T}" --ei minutes "$1" </dev/null >/dev/null 2>&1
   fi
 }
+status_elapsed() { jget elapsed_ms; }
+# fresh_status DESDE_MS: status publicado por uma reconciliação concluída depois de DESDE_MS (uptime)
+fresh_status() { e=$(status_elapsed); [ -n "$e" ] && [ "$e" -ge "$1" ] 2>/dev/null; }
+listed_ph() { compact | grep -o '"placeholders":\[[^]]*\]' | grep -q "\"$1\""; }
+ledger_ph() { tr -d '\n ' < "/data/user_de/0/$APP/files/relapseguard-state.json" 2>/dev/null | grep -o '"placeholders":\[[^]]*\]' | grep -q "\"$1\""; }
+ph_settled() { fresh_status "$1" && listed_ph "$2"; }
+abandoned_gt() { v=$(dl_abandoned); [ "${v:-0}" -gt "$1" ]; }
+dl_abandoned() { compact | grep -o '"sessions_abandoned":[0-9]*' | cut -d: -f2; }
 compact() { tr -d '\n ' < "$STATUS" 2>/dev/null; }
 events() { compact | grep -o '"events":{[^}]*{[^}]*}[^}]*}' | sed 's/"events"://; s/"//g'; }
 ev_total() { compact | grep -o '"counts":{[^}]*}' | grep -o ':[0-9]*' | tr -d ':' | awk '{s+=$1} END{print s+0}'; }
@@ -101,14 +112,14 @@ ready() { [ "$(flow)" = READY ]; }
 
 lab_install() { # USER|all PKG_APK
   cp "$2" "$WORK/i.apk" && chmod 644 "$WORK/i.apk"
-  cmd package install --user "$1" "$WORK/i.apk" </dev/null 2>&1 | tr -d '\r' | tail -1
+  timeout 90 cmd package install --user "$1" "$WORK/i.apk" </dev/null 2>&1 | tr -d '\r' | tail -1
 }
 lab_uninstall() { # remove fixture real ou placeholder da fixture; nunca outro pacote
-  case "$1" in "$LAB_T"|"$LAB_C") cmd package uninstall "$1" </dev/null >/dev/null 2>&1 ;; esac
+  case "$1" in "$LAB_T"|"$LAB_C") timeout 60 cmd package uninstall "$1" </dev/null >/dev/null 2>&1 ;; esac
 }
 open_probe() { # resultado observável da abertura: processo do alvo criado ou não
   am force-stop --user 0 "$LAB_T" </dev/null >/dev/null 2>&1
-  am start -W --user 0 -n "$LAB_T/$LAB_ACT" </dev/null 2>/dev/null | sed -n 's/^Status: //p' | head -1 > "$WORK/open"
+  timeout 20 am start -W --user 0 -n "$LAB_T/$LAB_ACT" </dev/null 2>/dev/null | sed -n 's/^Status: //p' | head -1 > "$WORK/open"
   sleep 2
   if pidof "$LAB_T" >/dev/null 2>&1; then p=started; else p=no_process; fi
   input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
@@ -221,10 +232,10 @@ stage1() {
       result B2-01 FAIL "$lat" "reinstalação recusada" "install=$r version=$(vname "$LAB_T")"
     fi
     cp "$HERE/lab-target.apk" "$WORK/s.apk"; sz=$(wc -c < "$WORK/s.apk")
-    sid=$(pm install-create --user 0 -S "$sz" </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
+    sid=$(timeout 60 pm install-create --user 0 -S "$sz" </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
     if [ -n "$sid" ]; then
-      pm install-write -S "$sz" "$sid" base.apk "$WORK/s.apk" </dev/null >/dev/null 2>&1
-      c=$(pm install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tail -1)
+      timeout 90 pm install-write -S "$sz" "$sid" base.apk "$WORK/s.apk" </dev/null >/dev/null 2>&1
+      c=$(timeout 90 pm install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tail -1)
       if is_placeholder "$LAB_T" && ! printf '%s' "$c" | grep -q '^Success'; then
         result B2-03 PASS 0 "instalação por sessão (multi-part) recusada" "commit=$c"
       else
@@ -367,18 +378,28 @@ reg1() {
     fi
   fi
 
-  e0=$(ev_total)
+  step "B2-01: remoção da fixture durante a sessão"
+  e0=$(ev_total); t0=$(now_ms)
   lab_uninstall "$LAB_T"
   if lat=$(wait_for 30 is_placeholder "$LAB_T"); then
-    ph=$(compact | grep -o '"placeholders":\[[^]]*\]' | grep -c "$LAB_T")
-    result B2-01 "$( [ "$ph" -gt 0 ] && echo PASS || echo FAIL)" "$lat" "remoção na sessão -> placeholder próprio (marcador + certificado)" \
-      "events $e0->$(ev_total) identity_ours=$ph"
+    # O PM confirma a instalação antes de o Enforcer terminar a reconciliação: espera um status
+    # publicado depois da remoção que já liste o placeholder como próprio (marcador + certificado).
+    if lat2=$(wait_for 30 ph_settled "$t0" "$LAB_T"); then st=settled; else st=timeout; fi
+    led=no; ledger_ph "$LAB_T" && led=yes
+    lst=no; listed_ph "$LAB_T" && lst=yes
+    obs="pm_placeholder=${lat}ms status=$st(+${lat2}ms) listed_as_ours=$lst ledger=$led events $e0->$(ev_total) $(events)"
+    if [ $st = settled ] && [ $led = yes ]; then
+      result B2-01 PASS "$lat" "remoção na sessão -> placeholder próprio (marcador + certificado + ledger)" "$obs"
+    else
+      result B2-01 FAIL "$lat" "remoção na sessão -> placeholder próprio (marcador + certificado + ledger)" "$obs"
+    fi
     r=$(lab_install 0 "$HERE/lab-target.apk")
     if is_placeholder "$LAB_T" && ! printf '%s' "$r" | grep -q '^Success'; then
       result B2-01-reinstall PASS 0 "reinstalação recusada" "install=$r"
     else
       result B2-01-reinstall FAIL 0 "reinstalação recusada" "install=$r version=$(vname "$LAB_T")"
     fi
+    download_session
     multipart
   else
     result B2-01 FAIL "$lat" "placeholder após remoção durante a sessão" "events $e0->$(ev_total) $(events) version=$(vname "$LAB_T")"
@@ -398,12 +419,31 @@ reg1() {
   fi
 }
 
+# B2-02s: sessão do PackageInstaller declarando o pacote bloqueado (como uma loja faz ao baixar)
+# deve ser abandonada pelo app antes de qualquer commit.
+download_session() {
+  step "B2-02s: sessão de instalação declarando o pacote bloqueado"
+  a0=$(dl_abandoned); a0=${a0:-0}
+  sid=$(timeout 60 pm install-create --user 0 --pkg "$LAB_T" -S 1000000 </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
+  if [ -z "$sid" ]; then result B2-02s INCONCLUSIVE 0 "sessão criada" "install-create --pkg falhou" "opção --pkg indisponível?"; return; fi
+  if lat=$(wait_for 15 abandoned_gt "$a0"); then
+    w=$(printf 'x' | timeout 30 pm install-write -S 1 "$sid" probe - 2>&1 | tr -d '\r' | tail -1)
+    case "$w" in
+      *Success*) result B2-02s FAIL "$lat" "sessão abandonada pelo app" "abandoned_count>$a0 mas write=$w" ;;
+      *) result B2-02s PASS "$lat" "sessão do pacote bloqueado abandonada antes do commit" "abandoned $a0->$(dl_abandoned) write_after=$(clean "$w")" ;;
+    esac
+  else
+    timeout 30 pm install-abandon "$sid" </dev/null >/dev/null 2>&1
+    result B2-02s FAIL "$lat" "sessão do pacote bloqueado abandonada" "abandoned=$(dl_abandoned) $(compact | grep -o '"download":{[^}]*}')"
+  fi
+}
+
 multipart() {
   cp "$HERE/lab-target.apk" "$WORK/s.apk"; sz=$(wc -c < "$WORK/s.apk")
-  sid=$(pm install-create --user 0 -S "$sz" </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
+  sid=$(timeout 60 pm install-create --user 0 -S "$sz" </dev/null 2>/dev/null | sed -n 's/.*\[\([0-9]*\)\].*/\1/p')
   if [ -n "$sid" ]; then
-    w=$(pm install-write -S "$sz" "$sid" base.apk "$WORK/s.apk" </dev/null 2>&1 | tr -d '\r' | tail -1)
-    c=$(pm install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tail -1)
+    w=$(timeout 90 pm install-write -S "$sz" "$sid" base.apk "$WORK/s.apk" </dev/null 2>&1 | tr -d '\r' | tail -1)
+    c=$(timeout 90 pm install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tail -1)
     if is_placeholder "$LAB_T" && ! printf '%s' "$c" | grep -q '^Success'; then
       result B2-03 PASS 0 "instalação por sessão (multipart) recusada" "write=$w commit=$c"
     else
@@ -457,35 +497,18 @@ play() {
   sleep 20
   sessions2=$(dumpsys package </dev/null 2>/dev/null | grep -c "appPackageName=$pkg")
   result B2-02 INCONCLUSIVE 0 "investigação: a loja inicia download com placeholder presente?" \
-    "ui_answer=$ans install_sessions=$sessions->$sessions2 version_after=$(vname "$pkg")" "observação; não é critério de aprovação"
+    "ui_answer=$ans install_sessions=$sessions->$sessions2 abandoned_by_app=$(dl_abandoned) version_after=$(vname "$pkg")" "observação; não é critério de aprovação"
   input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
   wait_expiry >/dev/null
   wait_for 60 not is_placeholder "$pkg" >/dev/null
   result B2-02-restore "$(is_placeholder "$pkg" && echo FAIL || echo PASS)" 0 "placeholder do app de teste removido" "version=$(vname "$pkg")"
 }
 
-# ---------- evidência de catálogo (somente leitura, rede) ----------
-catalog() {
-  c=""; for x in /data/data/com.termux/files/usr/bin/curl curl; do command -v "$x" >/dev/null 2>&1 && { c=$x; break; }; done
-  [ -f "$HERE/catalog-packages.txt" ] || return 0
-  if [ -z "$c" ]; then result CAT SKIP 0 "listagem oficial na Play Store" "curl ausente" "pré-condição"; return 0; fi
-  while read -r p; do
-    [ -n "$p" ] || continue
-    code=$("$c" -s -o "$WORK/play.html" -w '%{http_code}' --max-time 15 "https://play.google.com/store/apps/details?id=$p&hl=en" </dev/null)
-    title=$(sed -n 's:.*<title[^>]*>\([^<]*\)</title>.*:\1:p' "$WORK/play.html" | head -1 | sed 's/ - Apps on Google Play//')
-    dev=$(grep -o 'store/apps/dev[a-z]*?id=[^"&]*' "$WORK/play.html" | head -1 | sed 's/.*id=//')
-    hosts=$(grep -o 'https://[a-z0-9.-]*' "$WORK/play.html" | sed 's,https://,,' | grep -vE '(google|gstatic|youtube|ggpht|googleapis|googleusercontent|doubleclick|android)\.' | sort -u | head -8 | tr '\n' ' ')
-    rm -f "$WORK/play.html"
-    inst=0; for u in $(users); do installed "$u" "$p" && inst=$((inst + 1)); done
-    printf 'catalog\t%s\tplay_http=%s title=%s developer=%s hosts=%s installed_users=%s\n' "$p" "$code" "$title" "$dev" "$hosts" "$inst" >> "$WORK/pre.tsv"
-  done < "$HERE/catalog-packages.txt"
-}
-
 # Casos esperados por modo: os não alcançados aparecem explicitamente.
 expected() {
   case "$MODE" in
-    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-03 B1-02 B3-02 PH-ID B1-06" ;;
-    run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore" ;;
+    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06" ;;
+    run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
 unreached() {
@@ -509,7 +532,6 @@ report() {
     cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | awk -F'\t' 'NR>1{printf ",\n"} {printf "    {\"id\": \"%s\", \"status\": \"%s\", \"latency_ms\": %s, \"expected\": \"%s\", \"observed\": \"%s\", \"reason\": \"%s\"}", $1, $2, ($3==""?0:$3), $4, $5, $6}'
     printf '\n  ],\n  "summary": "%s"\n}\n' "$(cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | cut -f2 | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')"
   } > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
-  log "relatório: $OUT"
 }
 
 cleanup() {
@@ -530,23 +552,25 @@ main() {
     run|regress|play) MODE=$mode ;;
     *) echo "uso: $0 [regress|run|play|preflight|cleanup]" >&2; return 64 ;;
   esac
+  log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
+  step "preflight (somente leitura)"
   preflight; pre=$?
   if [ $pre -ne 0 ]; then report; return $pre; fi
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
   prepare
   if [ "$MODE" = play ]; then play; cleanup; report; return; fi
-  catalog
-  if [ "$MODE" = regress ]; then stages="reg1 reg2 reg3"; else stages="stage1 stage2 stage3 stage4"; fi
+  if [ "$MODE" = regress ]; then stages="reg1 reg3"; else stages="stage1 stage2 stage3 stage4 reg2"; fi
   for st in $stages; do
     if [ -f "$WORK/stage-$st.done" ]; then log "etapa $st já concluída"; continue; fi
     real_session && { log "sessão real detectada; interrompendo"; break; }
     # Checkpoint: resultados da etapa ficam à parte até ela terminar; se interrompida, é refeita
     # do zero (baseline remove só as fixtures e aguarda a sessão de teste da suíte expirar).
     CUR=$WORK/stage-$st.tsv; : > "$CUR"
-    log "etapa $st"; "$st"
+    step "etapa $st"; "$st"
     cat "$CUR" >> "$RES"; rm -f "$CUR"; CUR=$RES; touch "$WORK/stage-$st.done"; report
   done
   unreached; [ "$MODE" = run ] && skips; cleanup; report
+  log "concluído · relatório: $OUT"
   rm -f "$WORK"/stage*.done "$RES.prev"; mv "$RES" "$RES.prev" # próxima execução recomeça; relatório final já salvo
 }
 

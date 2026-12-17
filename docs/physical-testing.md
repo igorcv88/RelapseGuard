@@ -1,6 +1,6 @@
 # Roteiro de validação física · regressão B1.2/B2/B3
 
-Execução automática, sem ADB e sem reboot, com cerca de 8 min. Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
+Execução automática, sem ADB e sem reboot, com cerca de 6 min. Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
 ## Antes
 
@@ -26,35 +26,26 @@ Outros modos:
 
 ## Enviar
 
-Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs. Para cada ID do catálogo, traz:
-
-- o código HTTP da ficha pública da Play;
-- o título;
-- o id do desenvolvedor;
-- os hosts externos da ficha, como site e política de privacidade.
-
-Isso serve como evidência de identidade para promover IDs e domínios.
+Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
 ## Modo `regress` (padrão)
 
-| Etapa | Casos | Critério |
-|---|---|---|
-| R1 · teste de 5 min com `example.org` | B1-01, B1-04, B3-01, B2-01, B2-01-reinstall, B2-03, B1-02, B3-02 | Veja abaixo |
-| R2 · teste de 2 min | PH-ID | A fixture **impostora** tem o mesmo package ID e o marcador `relapseguard-placeholder`, mas outra assinatura. Deve ser suspensa como app real, não constar como placeholder próprio, continuar instalada após a expiração e ficar livre |
-| R3 · teste de 2 min | B1-06 por perfil | Só se o perfil estiver em execução |
+Uma etapa de cerca de 6 min, mais o perfil secundário se estiver ativo. Casos aprovados na rodada anterior não são repetidos, exceto os necessários como pré-condição.
 
-Critérios de R1:
+| Caso | Critério |
+|---|---|
+| B1-01, B1-04, B3-01 | Pré-condições e regressão curta (as mesmas da rodada anterior) |
+| B2-01 | Após a remoção da fixture, o PM mostra o placeholder. O harness espera um `status.json` **publicado depois da remoção** que o liste como próprio (marcador + certificado). Também confere o ledger no estado persistido. Registra as duas latências e os eventos |
+| B2-02s | Sessão `pm install-create --pkg <alvo>`, como faz uma loja ao baixar. O app deve abandoná-la (contador `download.sessions_abandoned`), e uma escrita posterior na sessão deve falhar |
+| B2-03 | Instalação multipart recusada no commit |
+| B1-02, B3-02 | Expiração: placeholder e regras removidos |
+| B1-06 | Só com o perfil secundário em execução; senão `SKIP` |
 
-- **B1-01:** exige que a fixture não tenha processo após a tentativa de abertura.
-- **B1-04:** mede a latência de evento a reconciliação e registra o modo de registro do receptor e as contagens de ações recebidas (`events`).
-- **B3-01:**
-  - TLS para `example.org` (com IP fixado, para isolar o SNI) é recusado, e `example.com`, no mesmo provedor, continua livre;
-  - registra também o resultado com DNS em texto claro e os contadores das regras.
-- **B2-01:** a remoção da fixture vira um placeholder com marcador e certificado próprios, e a reinstalação é recusada.
-- **B2-03:** a instalação por sessão multipart é recusada.
-- **B1-02 e B3-02:** na expiração, o placeholder e as regras são removidos, e o alvo e o domínio voltam a funcionar.
+A identidade do placeholder (PH-ID, aprovada) fica no modo `run`.
 
-Casos não alcançados aparecem como `SKIP`, com o motivo "não alcançado".
+O progresso aparece desde o início, com timestamp. Comandos que podem bloquear têm timeout. O relatório é gravado após cada caso.
+
+A verificação do catálogo não roda mais no aparelho: foi feita no ambiente de desenvolvimento com fontes oficiais.
 
 ## Modo `play` (opcional, uma interação)
 
@@ -77,4 +68,4 @@ O resultado é sempre `INCONCLUSIVE` (observação), e o placeholder é removido
   - por isso a cobertura WEB é no máximo `DEGRADED`;
   - DNS cifrado (Private DNS/DoH) não é visto, mas o SNI continua visível.
 - **Domínios curtos:** a regra de subdomínio casa a substring `.dominio` no SNI. Um host que contenha essa sequência seguida de outros caracteres também é recusado.
-- **Download (B2-02):** ainda `NOT_SUPPORTED` até a investigação do modo `play`.
+- **Download:** sessões do PackageInstaller que declaram um pacote bloqueado são abandonadas assim que aparecem. Bytes baixados antes da criação da sessão, e instaladores que não declaram o pacote, não são cobertos. Por isso `DOWNLOAD` fica no máximo `DEGRADED`. O modo `play` mostra se a Play Store declara o pacote.

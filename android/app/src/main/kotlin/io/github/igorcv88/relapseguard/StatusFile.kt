@@ -51,6 +51,12 @@ object StatusFile {
                     .put("query_all_packages", context.checkSelfPermission("android.permission.QUERY_ALL_PACKAGES") == android.content.pm.PackageManager.PERMISSION_GRANTED),
             )
             .put(
+                "download",
+                JSONObject()
+                    .put("sessions_abandoned", EventStats.sessionsAbandoned.get())
+                    .put("abandon_failures", EventStats.sessionAbandonFailures.get()),
+            )
+            .put(
                 "web",
                 JSONObject()
                     .put("domains", JSONArray(s.webDomains.filter { it in io.github.igorcv88.relapseguard.core.WebRules.TEST_DOMAINS }.sorted()))

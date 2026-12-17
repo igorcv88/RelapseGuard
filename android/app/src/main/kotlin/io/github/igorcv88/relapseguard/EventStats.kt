@@ -2,6 +2,7 @@ package io.github.igorcv88.relapseguard
 
 import android.os.SystemClock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Diagnóstico sanitizado dos eventos do watchdog: só nomes de ação e contagens, nunca package IDs.
@@ -9,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object EventStats {
     val counts = ConcurrentHashMap<String, Int>()
+    val sessionsAbandoned = AtomicInteger()
+    val sessionAbandonFailures = AtomicInteger()
     @Volatile var mode: String = "not_registered"
     @Volatile var registeredAtElapsed: Long = 0
     @Volatile private var firstPendingAt: Long = 0

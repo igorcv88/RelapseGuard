@@ -39,3 +39,4 @@ google-services.json
 # RelapseGuard: dados locais de dispositivo nunca entram no Git
 device/android/out/
 *.inventory.txt
+gradle.log

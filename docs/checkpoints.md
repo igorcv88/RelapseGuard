@@ -1,5 +1,44 @@
 # Checkpoints
 
+## B2.1 — 17/12/2026 · catálogo verificado, download por sessão, harness robusto
+
+**Evidência física** (`ae936dd`): 8 PASS, 1 FAIL, 1 SKIP. Aprovado:
+
+- eventos (`PACKAGES_UNSUSPENDED` com `QUERY_ALL_PACKAGES`, 2,2 s);
+- placeholder após remoção;
+- recusa convencional e multipart;
+- expiração;
+- impostor preservado;
+- TLS sintético por `xt_string` e remoção das regras.
+
+O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lido antes de a reconciliação publicar. O usuário 150 segue não validado (inativo durante os testes).
+
+**Feito.**
+- Harness:
+  - B2-01 espera um status publicado depois da operação e confere identidade, ledger e eventos;
+  - progresso com timestamp desde o início e timeout em operações bloqueantes;
+  - catálogo removido do aparelho.
+- **Catálogo (fontes oficiais, 17/12/2026):**
+  - 19 de 20 pacotes `official`, conferidos na ficha da Play (título, desenvolvedor, package ID), incluindo Taimi (`com.takimi.android`);
+  - LOVOO segue `candidate`: desenvolvedor não confirmado;
+  - domínios `official` por site oficial, documentação do desenvolvedor ou contato na ficha;
+  - `cdninstagram.com`, `instagr.am`, `planetromeo.com`, `romeo.com` e `lovoo.com` seguem `candidate`.
+- **Download:** `PackageInstaller.SessionCallback` mais varredura na reconciliação. Uma sessão com `appPackageName` bloqueado é abandonada via root (`cmd package install-abandon`). Cobertura `DEGRADED`.
+- **CI:** até 3 tentativas, somente para falhas de resolução de dependências.
+- **B3:** o PoC `xt_string` foi preservado. A arquitetura definitiva foi encaminhada ao Neon (handoff fora do Git).
+
+**Efeito real.** Com o catálogo verificado, uma sessão real passa a:
+
+- instalar placeholders dos apps-alvo ausentes;
+- aplicar regras web aos domínios oficiais das categorias bloqueadas;
+- abandonar downloads desses pacotes.
+
+**Não validado.** Tudo no aparelho, em especial:
+
+- `install-create --pkg`;
+- se a Play Store declara `appPackageName` ao criar a sessão (modo `play`);
+- o perfil 150.
+
 ## B1.2 + B3 — 17/12/2026 · eventos, identidade do placeholder e web por nome de host
 
 **Evidência física da rodada anterior** (APK `0435754`): 8 PASS, 2 FAIL, 4 SKIP.

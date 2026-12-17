@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Handler
@@ -40,6 +41,15 @@ class WatchdogService : Service() {
         }
     }
 
+    private val sessions = object : PackageInstaller.SessionCallback() {
+        private fun check(id: Int) = Enforcer.get(this@WatchdogService).inspectInstallSessionAsync(id)
+        override fun onCreated(sessionId: Int) = check(sessionId)
+        override fun onBadgingChanged(sessionId: Int) = check(sessionId)
+        override fun onActiveChanged(sessionId: Int, active: Boolean) = check(sessionId)
+        override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
+        override fun onFinished(sessionId: Int, success: Boolean) = Unit
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -61,6 +71,7 @@ class WatchdogService : Service() {
             registerReceiver(receiver, packages, RECEIVER_EXPORTED)
         }
         registered = true
+        packageManager.packageInstaller.registerSessionCallback(sessions, handler)
         EventStats.mode = if (allUsersActive) "all_users" else "own_user"
         EventStats.registeredAtElapsed = android.os.SystemClock.elapsedRealtime()
     }
@@ -108,7 +119,10 @@ class WatchdogService : Service() {
     }
 
     override fun onDestroy() {
-        if (registered) unregisterReceiver(receiver)
+        if (registered) {
+            unregisterReceiver(receiver)
+            packageManager.packageInstaller.unregisterSessionCallback(sessions)
+        }
         allUsersActive = false
         EventStats.mode = "not_registered"
         handler.removeCallbacks(reconcile)

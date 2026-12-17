@@ -156,6 +156,12 @@ class RootGateway(private val ownPackage: String) {
         return WebState(jumps.containsAll(FAMILIES), counts, hits)
     }
 
+    /** Abandona uma sessão do PackageInstaller (id numérico). Root é aceito como dono. */
+    fun abandonSession(sessionId: Int): Boolean {
+        require(sessionId > 0)
+        return run("cmd package install-abandon $sessionId").lineSequence().any { it.trim() == "Success" }
+    }
+
     /** Permite alarmes exatos para expiração pontual. Afeta só este app. */
     fun allowExactAlarms() {
         run("appops set $ownPackage SCHEDULE_EXACT_ALARM allow")

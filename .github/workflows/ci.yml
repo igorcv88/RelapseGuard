@@ -45,7 +45,22 @@ jobs:
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           fi
       - name: Core tests, Detekt, Android lint and release APK
-        run: ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug
+        # Até 3 tentativas, somente quando a falha é de resolução/download de dependências (ex.: 429
+        # do Maven Central). Falha de compilação, teste, lint ou Detekt encerra na primeira tentativa.
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug 2>&1 | tee gradle.log
+            status=${PIPESTATUS[0]}
+            [ "$status" -eq 0 ] && exit 0
+            if ! grep -qE "Could not (resolve|GET|HEAD|download|find) .*|Received status code (429|5[0-9][0-9])|Connection reset|Read timed out" gradle.log \
+              || grep -qE "There were failing tests|Compilation error|Lint found .*errors|Analysis failed with|detekt.*weighted issues" gradle.log; then
+              exit "$status"
+            fi
+            echo "::warning::dependency resolution failed (attempt $attempt); retrying"
+            sleep $((attempt * 30))
+          done
+          exit 1
       # APK temporário para validação física, assinado fora do Gradle com a chave do repositório.
       # Sem fallback: segredo ausente, certificado divergente ou certificado de debug falham o job.
       - name: Sign and verify APK
@@ -66,7 +81,6 @@ jobs:
           cp android/fixture/build/outputs/apk/impostor/debug/fixture-impostor-debug.apk dist/lab-impostor.apk
           cp device/android/rg-harness.sh dist/
           cp docs/physical-testing.md dist/ROTEIRO.md
-          python3 -I device/android/catalog-packages.py catalog/services.json > dist/catalog-packages.txt
           (cd dist && sha256sum lab-target.apk lab-control.apk lab-impostor.apk rg-harness.sh > harness.sha256)
           ls -l dist
       - uses: actions/upload-artifact@v4

@@ -66,12 +66,45 @@ class Enforcer private constructor(private val app: Context) {
     private val root = RootGateway(app.packageName)
     private val placeholders = PlaceholderFactory(app)
     private var lastWeb: Set<String>? = null
+    @Volatile private var downloadBlocked: Set<String> = emptySet()
+    private val abandonedSessions = HashSet<Int>()
     private var webCleaned = false
     private val catalog: ServiceCatalog = app.assets.open("services.json").use { CatalogCodec.decode(it.reader().readText()) }
     private val _snapshot = MutableStateFlow(Snapshot(catalogPending = catalog.pendingVerification()))
     val snapshot: StateFlow<Snapshot> = _snapshot
 
     private fun engine(s: PersistedState) = SessionEngine(s.deviceId, { UUID.randomUUID().toString() })
+
+    /**
+     * B2 download: sessão do PackageInstaller criada (por loja ou instalador) para um pacote
+     * bloqueado é abandonada via root assim que o nome do pacote é conhecido. Bytes baixados antes
+     * da criação da sessão e instaladores que não declaram o pacote não são cobertos.
+     */
+    fun inspectInstallSessionAsync(sessionId: Int) = worker.execute {
+        val blocked = downloadBlocked
+        if (blocked.isEmpty() || sessionId in abandonedSessions) return@execute
+        val pkg = runCatching { app.packageManager.packageInstaller.getSessionInfo(sessionId)?.appPackageName }.getOrNull() ?: return@execute
+        if (pkg !in blocked) return@execute
+        abandon(sessionId)
+        reconcile("download")
+    }
+
+    private fun abandon(sessionId: Int) {
+        val ok = runCatching { root.abandonSession(sessionId) }.getOrDefault(false)
+        if (ok) {
+            abandonedSessions += sessionId
+            EventStats.sessionsAbandoned.incrementAndGet()
+        } else {
+            EventStats.sessionAbandonFailures.incrementAndGet()
+        }
+    }
+
+    /** Varredura de sessões já existentes (por exemplo, criadas antes do início da restrição). */
+    private fun sweepInstallSessions(blocked: Set<String>) {
+        if (blocked.isEmpty()) return
+        val sessions = runCatching { app.packageManager.packageInstaller.allSessions }.getOrDefault(emptyList())
+        sessions.filter { it.appPackageName in blocked && it.sessionId !in abandonedSessions }.forEach { abandon(it.sessionId) }
+    }
 
     fun reconcileAsync(reason: String, done: (() -> Unit)? = null) = worker.execute {
         try {
@@ -198,6 +231,8 @@ class Enforcer private constructor(private val app: Context) {
             listOfNotNull(testPkg)
         val installedAnywhere = inventory.values.flatten().toSet()
         val candidates = desiredTargets(inventory, flow.blocked, testPkg)
+        downloadBlocked = wantedPh
+        sweepInstallSessions(wantedPh)
         val obs = observeOrNull(candidates + s.ledger.tracked, wantedPh + s.placeholders + (installedAnywhere intersect wantedPh))
             ?: return failObserve(s, flow, testPkg, now.wallMs, t0, reason)
         val ourCert = runCatching { placeholders.ourCertSha256() }.getOrNull()
@@ -294,7 +329,12 @@ class Enforcer private constructor(private val app: Context) {
                         Capability.EXECUTION to execution,
                         Capability.INSTALL to install,
                         // Download pela loja não é observável; o placeholder só impede a instalação.
-                        Capability.DOWNLOAD to CoverageStatus.NOT_SUPPORTED,
+                        Capability.DOWNLOAD to when {
+                            !active -> CoverageStatus.NOT_SUPPORTED
+                            wantedPh.isEmpty() && unverified == 0 -> CoverageStatus.NO_TARGETS
+                            // Só depois da criação da sessão: nunca completo.
+                            else -> CoverageStatus.DEGRADED
+                        },
                         Capability.WEB to web.status,
                         Capability.LAN to CoverageStatus.NOT_SUPPORTED,
                     ),
