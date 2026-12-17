@@ -13,8 +13,10 @@
 #   search     searchopen + C04-SEARCH (detector com perfil sintético na fixture).
 #   lote1      a regressão do Lote 1 (B2-01, B2-02s, B2-03, B1-04, B3, detector completo).
 #   detector   só o detector (C02–C04).
-#   observe    opcional, 3 interações: detector na versão real do Instagram com um perfil de
-#              teste público (só contagem; nenhuma ação, sessão ou suspensão).
+#   observe    opcional, 4 interações: detector na versão real do Instagram com um perfil de
+#              teste público (só contagem + diagnóstico estrutural; nenhuma ação, sessão ou suspensão).
+#   igdiag     diagnóstico agrupado C02–C07 + B13: testes automatizados de lifecycle B13 (sintético)
+#              seguidos pelo modo observe no Instagram real, em um único relatório JSON.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -170,7 +172,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=6
+HARNESS_PROTOCOL=7
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -947,14 +949,105 @@ searchopen() {
   lab_uninstall "$LAB_S"
 }
 
+det_metrics() {
+  printf '{"events":%s,"ig_events":%s,"signals":%s,"header_signals":%s,"text_events":%s,"search_signals":%s,"compose_signals":%s,"observed":%s,"observed_header":%s,"observed_search":%s,"observed_compose":%s,"ig_root_mismatch":%s,"ig_empty_candidates":%s,"ig_nodes_limit_hit":%s,"context_invalidations":%s,"disconnects":%s,"last_decision":"%s","last_observed_kind":"%s","last_decision_latency_ms":%s}' \
+    "$(det_field events | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field ig_events | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field signals | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field header_signals | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field text_events | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field search_signals | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field compose_signals | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field observed | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field observed_header | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field observed_search | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field observed_compose | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field ig_root_mismatch | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field ig_empty_candidates | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field ig_nodes_limit_hit | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field context_invalidations | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field disconnects | grep -E '^[0-9]+$' || echo 0)" \
+    "$(det_field last_decision)" \
+    "$(det_field last_observed_kind)" \
+    "$(det_field last_decision_latency_ms | grep -E '^-?[0-9]+$' || echo -1)"
+}
+
+b13_lifecycle() {
+  CUR=$RES
+  step "B13 lifecycle automatizado (sintético)"
+  # B13-A11Y-DROP: desligar acessibilidade é detectado e reportado no status.json
+  a11y_enable
+  if wait_for 30 det_connected >/dev/null; then
+    d0=$(det_field disconnects); [ -n "$d0" ] || d0=0
+    cur_a11y=$(a11y_get enabled_accessibility_services)
+    stripped=$(printf '%s' "$cur_a11y" | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
+    if [ -z "$stripped" ]; then
+      settings delete secure enabled_accessibility_services </dev/null >/dev/null 2>&1
+    else
+      settings put secure enabled_accessibility_services "$stripped" </dev/null >/dev/null 2>&1
+    fi
+    if wait_for 20 not det_connected >/dev/null; then
+      settle
+      d1=$(det_field disconnects); [ -n "$d1" ] || d1=0
+      st=PASS; [ "$d1" -gt "$d0" ] 2>/dev/null || st=FAIL
+      result B13-A11Y-DROP "$st" 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected) disconnects=$d0->$d1" "" "$(det_metrics)"
+    else
+      result B13-A11Y-DROP FAIL 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected)" "status não refletiu desconexão" "$(det_metrics)"
+    fi
+  else
+    result B13-A11Y-DROP INCONCLUSIVE 0 "detector conectado antes da queda" "connected=$(det_field connected)" "pré-condição"
+  fi
+  a11y_restore
+
+  # B13-KILL: morte do processo durante teste sintético de 2 min preserva suspensão e recupera
+  installed 0 "$LAB_T" || lab_install 0 "$HERE/lab-target.apk" >/dev/null
+  start_test 2 "$LAB_T"
+  if wait_for 30 suspended 0 "$LAB_T" >/dev/null; then
+    pid0=$(pidof "$APP" 2>/dev/null | awk '{print $1}')
+    if [ -n "$pid0" ]; then
+      kill -9 "$pid0" 2>/dev/null || true
+      t_k=$(now_ms)
+      sleep 2
+      still_susp=no; suspended 0 "$LAB_T" && still_susp=yes
+      new_pid=""
+      k_end=$(( $(now_ms) + 35000 ))
+      while [ "$(now_ms)" -lt "$k_end" ]; do
+        cand=$(pidof "$APP" 2>/dev/null | awk '{print $1}')
+        if [ -n "$cand" ] && [ "$cand" != "$pid0" ]; then new_pid=$cand; break; fi
+        sleep 1
+      done
+      lat=$(( $(now_ms) - t_k ))
+      reconcile; sleep 2
+      susp_after=no; suspended 0 "$LAB_T" && susp_after=yes
+      st=PASS; [ "$still_susp" = yes ] && [ "$susp_after" = yes ] && [ -n "$new_pid" ] || st=FAIL
+      result B13-KILL "$st" "$lat" "suspensão preservada e processo recuperado após kill -9" "pid=$pid0->$new_pid susp_mid=$still_susp susp_after=$susp_after"
+    else
+      result B13-KILL INCONCLUSIVE 0 "pid do app presente" "pid vazio" "pré-condição"
+    fi
+    wait_expiry >/dev/null
+    wait_for 30 not suspended 0 "$LAB_T" >/dev/null
+  else
+    result B13-KILL INCONCLUSIVE 0 "fixture suspensa antes do kill" "não suspensa" "pré-condição"
+  fi
+
+  # B13-ESSENTIAL: serviços essenciais preservados (NeverSuspend)
+  ess_bad=""
+  for ep in com.whatsapp com.android.vending com.android.settings "$APP"; do
+    if installed 0 "$ep" && suspended 0 "$ep"; then ess_bad="${ess_bad:+$ess_bad,}$ep"; fi
+  done
+  st=PASS; [ -z "$ess_bad" ] || st=FAIL
+  result B13-ESSENTIAL "$st" 0 "serviços essenciais nunca suspensos" "suspended=${ess_bad:-none}"
+}
+
 # ---------- modo observe (opcional, interativo): detector na versão real do Instagram ----------
 # O usuário escolhe, na hora, uma conta pública de marca/instituição (não uma pessoa, nunca um
 # perfil que cadastrou como real) como perfil de TESTE. Perfil de teste em app real só é contado
-# (detector.observed); nunca volta à tela inicial, suspende ou inicia sessão. O nome não entra no
+# (detector.observed_*); nunca volta à tela inicial, suspende ou inicia sessão. O nome não entra no
 # relatório nem em log, e o app guarda só o resumo, removido ao fim.
 OBS_PROFILE=""
 ask() { echo "$1"; echo "Pressione Enter quando terminar."; read -r _; settle; }
 observe() {
+  CUR=$RES
   IG=com.instagram.android
   installed 0 "$IG" || { result C03-REAL SKIP 0 "Instagram instalado no usuário 0" "ausente" "pré-condição"; return; }
   echo "Digite o usuário de uma conta pública de marca ou instituição (não uma pessoa) e Enter:"
@@ -965,20 +1058,55 @@ observe() {
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$OBS_PROFILE" </dev/null >/dev/null 2>&1
   wait_for 20 test_profiles_ge 1 >/dev/null
   pf instagram_version "$(vname "$IG")"
-  o=$(det_field observed); sg=$(det_field signals)
-  ask "1/3 Abra o Instagram e role o feed por uns 20 s, sem abrir perfis nem buscar."
-  st=PASS; [ -n "$o" ] && [ "$(det_field observed)" = "$o" ] || st=FAIL
-  result C03-REAL-FEED "$st" 0 "feed sem o perfil de teste: nenhuma correspondência" "signals=$sg->$(det_field signals) observed=$o->$(det_field observed)"
-  o=$(det_field observed)
-  ask "2/3 Toque em Buscar e digite o usuário escolhido. Não abra o perfil."
-  st=PASS; [ "$(det_field observed)" -gt "$o" ] 2>/dev/null || st=FAIL
-  result C03-REAL-SEARCH "$st" 0 "busca reconhecida (observação)" "observed=$o->$(det_field observed) last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)"
-  o=$(det_field observed)
-  ask "3/3 Abra o perfil escolhido e aguarde 3 s."
-  st=PASS; [ "$(det_field observed)" -gt "$o" ] 2>/dev/null || st=FAIL
-  result C03-REAL-HEADER "$st" 0 "cabeçalho do perfil reconhecido (observação)" "observed=$o->$(det_field observed) last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)"
+
+  o=$(det_field observed); ig0=$(det_field ig_events); sg=$(det_field signals)
+  ask "1/5 Abra o Instagram e role o feed por uns 15 s, sem abrir perfis nem buscar."
+  o1=$(det_field observed); ig1=$(det_field ig_events)
+  st=PASS
+  [ -n "$o" ] && [ "$o1" = "$o" ] || st=FAIL
+  [ "$st" = PASS ] && ! [ "$ig1" -gt "$ig0" ] 2>/dev/null && st=INCONCLUSIVE
+  result C03-REAL-FEED "$st" 0 "feed sem o perfil de teste: eventos recebidos e zero falsos positivos" \
+    "ig_events=$ig0->$ig1 signals=$sg->$(det_field signals) observed=$o->$o1" "" "$(det_metrics)"
+
+  o=$(det_field observed); os0=$(det_field observed_search); te0=$(det_field text_events)
+  ask "2/5 Toque em Buscar e digite o usuário escolhido. Não abra o perfil."
+  o1=$(det_field observed); os1=$(det_field observed_search); te1=$(det_field text_events)
+  st=FAIL; [ "$os1" -gt "$os0" ] 2>/dev/null && st=PASS
+  result C03-REAL-SEARCH "$st" 0 "busca no Instagram real reconhecida (observed_search)" \
+    "observed_search=$os0->$os1 observed=$o->$o1 text_events=$te0->$te1 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)" "" "$(det_metrics)"
+
+  o=$(det_field observed); oh0=$(det_field observed_header)
+  ask "3/5 Abra o perfil escolhido e aguarde 3 s."
+  o1=$(det_field observed); oh1=$(det_field observed_header)
+  st=FAIL; [ "$oh1" -gt "$oh0" ] 2>/dev/null && st=PASS
+  result C03-REAL-HEADER "$st" 0 "cabeçalho do perfil no Instagram real reconhecido (observed_header)" \
+    "observed_header=$oh0->$oh1 observed=$o->$o1 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)" "" "$(det_metrics)"
+
+  cs0=$(det_field compose_signals); oc0=$(det_field observed_compose); oh0=$(det_field observed_header)
+  ask "4/5 Se o perfil tiver botão Mensagem, toque em Mensagem e toque no campo de texto (NÃO digite nem envie nada) e aguarde 2 s. Se não tiver, apenas pressione Enter."
+  cs1=$(det_field compose_signals); oc1=$(det_field observed_compose); oh1=$(det_field observed_header)
+  if ! [ "$cs1" -gt "$cs0" ] 2>/dev/null; then
+    result C05-REAL-COMPOSE SKIP 0 "compositor de DM focado no Instagram real (C05)" \
+      "compose_signals=$cs0->$cs1 observed_compose=$oc0->$oc1" "conta sem DM aberta ou compositor não focado" "$(det_metrics)"
+  else
+    st=FAIL
+    if [ "$oc1" -gt "$oc0" ] 2>/dev/null || [ "$oh1" -gt "$oh0" ] 2>/dev/null; then st=PASS; fi
+    result C05-REAL-COMPOSE "$st" 0 "compositor de DM reavalia cabeçalho sem ler corpo da mensagem (C05)" \
+      "compose_signals=$cs0->$cs1 observed_compose=$oc0->$oc1 observed_header=$oh0->$oh1 last=$(det_field last_decision)" "" "$(det_metrics)"
+  fi
+
+  inv0=$(det_field context_invalidations)
+  ask "5/5 Volte ao feed inicial do Instagram e aguarde 2 s."
+  inv1=$(det_field context_invalidations)
+  st=FAIL; [ "$inv1" -gt "$inv0" ] 2>/dev/null && st=PASS
+  result C03-REAL-INVALIDATE "$st" 0 "mudança de contexto invalida veredito anterior (C06)" \
+    "context_invalidations=$inv0->$inv1 last=$(det_field last_decision)" "" "$(det_metrics)"
+
   st=PASS; suspended 0 "$IG" && st=FAIL; [ "$(flow)" = READY ] || st=FAIL
-  result C03-REAL-NOACTION "$st" 0 "nenhuma sessão nem suspensão do Instagram" "flow=$(flow) suspended=$(suspended 0 "$IG" && echo yes || echo no) triggers=$(det_field triggers)"
+  [ "$(det_field triggers)" = 0 ] || st=FAIL
+  result C03-REAL-NOACTION "$st" 0 "nenhuma sessão nem suspensão do Instagram" \
+    "flow=$(flow) suspended=$(suspended 0 "$IG" && echo yes || echo no) triggers=$(det_field triggers)" "" "$(det_metrics)"
+
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
   wait_for 20 test_profiles_zero >/dev/null
   a11y_restore; rm -f "$WORK"/a11y.*
@@ -1022,7 +1150,8 @@ expected() {
     search) echo "C04-SEARCH-OPEN-1 C04-SEARCH-OPEN-2 C03-ENABLE C02-01 C02-PRIV C04-SEARCH C03-RESTORE" ;;
     lote1) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
-    observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-NOACTION" ;;
+    observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
+    igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1066,8 +1195,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|igdiag|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1078,7 +1207,13 @@ main() {
   if [ "$MODE" = play ]; then play; cleanup; report; return; fi
   if [ "$MODE" = observe ]; then
     real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
     observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = igdiag ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    b13_lifecycle; observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

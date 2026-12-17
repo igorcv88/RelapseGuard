@@ -1,5 +1,39 @@
 # Checkpoints
 
+## Android C02–C07 + B13 — 17/12/2026 · detector determinístico no Instagram real (`454.0.0.0.55`)
+
+**Commits (`dev/m3-validation`):** `df9a202` (run `50119710187`), `775c84c` (run `50123053268`), `feb658a` (run `50127526456`). CI verde nos 3 jobs.
+
+**Feito.**
+- `ContextMonitor` + `context_monitor.xml`: `typeViewFocused`, `flagReportViewIds`, captura síncrona de `event.text`/`event.source` em `TYPE_VIEW_TEXT_CHANGED` (sem armazenar texto), `ContextKind.COMPOSE` (C05: foco no compositor de DM por `viewId` ou metade inferior da tela reavalia cabeçalho sem ler corpo de mensagem e sem LSPosed), exclusão de listas de conteúdo (`RecyclerView`/`ListView`/`GridView`/`HorizontalScrollView`, preservando `ViewPager`) na faixa superior `1/6` de `headerLabels`, `RiskEngine.invalidatePackage` (C06) e `onDestroy()` reportando desconexão imediatamente (B13).
+- `A08`/`C07`: adicionado `CoverageStatus.IDLE` em `READY` (exibido como `"inativo (sem sessão)"` na UI em vez de `"não implementado"`), mais estado de conexão e desconexões do detector no cartão da UI.
+- Harness protocolo 7 (`igdiag` + `observe` expandido com `C05-REAL-COMPOSE` e limpeza de `$RES` entre execuções): automação de `B13-A11Y-DROP`, `B13-KILL` (fixture sintética de 2 min) e `B13-ESSENTIAL`, mais métricas estruturais sanitizadas no Instagram real.
+- `docs/BACKLOG.md` reorganizado: HA/AdGuard/MQTT (`D02–D08`, `E06`) e IA (`F01–F06`) suspensos temporariamente com código/CI preservados.
+
+**Evidência física (aparelho de referência, Android 17 / SDK 37, Instagram `454.0.0.0.55`, `build_match=yes`):**
+- **B13 (`df9a202`, `igdiag`):** 3 PASS / 0 FAIL (`B13-A11Y-DROP` `connected=false disconnects=0->1`; `B13-KILL` 12 860 ms `pid=15877->17542` suspensão preservada; `B13-ESSENTIAL` `suspended=none`).
+- **Instagram real + C05 + A08 (`feb658a`, `observe`):** **6 PASS / 0 FAIL** (`C03-REAL-FEED` 204 eventos e 0 falsos positivos; `C03-REAL-SEARCH` `0->1`, 188 ms; `C03-REAL-HEADER` `0->1`, 199 ms; `C05-REAL-COMPOSE` `compose_signals 0->1`, `observed_compose 0->1`, `observed_header 1->3`, 205 ms; `C03-REAL-INVALIDATE` `2->4`, 169 ms; `C03-REAL-NOACTION` `flow=READY`, `suspended=no`, `triggers=0`; `coverage_EXECUTION/INSTALL/DOWNLOAD/WEB=IDLE`).
+
+**Não validado:** outros teclados, B04 (usuário 150 em execução), B09–B12, e frentes suspensas (HAOS/AdGuard/MQTT/A07 físico/IA).
+
+## M3 / Windows — 17/12/2026 · validação física Windows 11 Home (E02, E03, E07)
+
+**Commits (`dev/m3-validation`):** `829e6a9` (incorporado da `ccr-10617433-93kfgu`), `44d6116`, `6918ff6`, `5d04e24`, `091fb06`. CI verde nos 3 jobs (run `50103347140`).
+
+**Defeitos corrigidos a partir da validação física:**
+- **IPC (`windows/src/Agent/Ipc.cs`, `44d6116`):** `rg-agent status` retornava vazio porque `Ipc.Call` usava `TokenImpersonationLevel.Identification` (insuficiente para `CheckTokenMembership` em `WindowsPrincipal.IsInRole`) e `Ipc.Handle` silenciava exceções sem flush/drain. Corrigido para `TokenImpersonationLevel.Impersonation`, `WindowsIdentity.GetCurrent(ifImpersonating: true)`, `FlushAsync`/`WaitForPipeDrain` e registro sanitizado de `last_ipc_error`.
+- **Harness (`windows/harness/rg-harness.ps1`, protocolo 2, `6918ff6`/`5d04e24`/`091fb06`):** preflight rejeita JSON vazio de `status` (evita falso positivo de `@($null.blocked).Count == 1`); `W-HOSTS-RESOLVE` verifica `Resolve-DnsName` (`0.0.0.0`) e controle `example.org` (`GetAddrInfoW` retorna `WSANO_DATA` para `0.0.0.0` no Windows 11); `W-CHROME-POLICY` usa `--do-not-de-elevate` (evita *de-elevation* silenciosa do Chrome sob shell elevado) e testa `example.net` (RFC 2606) com `hosts` temporariamente removido, isolando `HKLM\SOFTWARE\Policies\Google\Chrome\URLBlocklist` (faixa `7701–7899`) e confirmando o controle `example.org`.
+
+**Evidência física (`091fb06`, Windows 11 Home Single Language, protocolo 2, `build_match=true`):**
+- Desinstalação limpa em `READY` (`uninstall exit=0`) e reinstalação (`install exit=0`).
+- **10 PASS / 0 FAIL / 1 SKIP:** `W-SVC-STOP` (21 ms), `W-SVC-CONFIG` (`exit=5`), `W-KILL` (reinício em 5 598 ms), `W-APPLY` (36 ms), `W-HOSTS-RESOLVE` (`rdns=0.0.0.0`, controle `example.org` preservado), `W-UNINSTALL-GATE` (`exit=3`), `W-CHROME-POLICY` (`policy_only_blocked=True`, `hosts_present=False`, `ctrl_ok=True`), `W-TAMPER-HOSTS` (27 527 ms), `W-TAMPER-POLICY` (29 822 ms), `W-RESTORE` (90 148 ms). `W-EXTENSION` SKIP (`extension=unknown`).
+
+**Evidência física E04/E05 (`aa80ea3`, suíte focada, Windows 11 Home):**
+- Suporte a perfil sintético de teste (`profile-add-test rg_lab_*`, `IsTest=true` → 2 min em `example.net`, remoção imediata).
+- **8 PASS / 0 FAIL:** `W-EXT-FILES-PRESERVED` (`missing=0` após atualização só do binário), `W-EXT-LIVE` (`pre=True`, reconexão pós-reinício em 29 234 ms), `W-NATIVE-BLOCKED` (75 ms), `W-NATIVE-ADMIN-DENY` (`uninstall`/`policy` → `error=cmd`), `W-PROFILE-PRIV` (rótulo mascarado `r•••••••• (14)`, sem vazamento no `status`/`state.json`), `W-EXT-CONTEXT-NEG`, `W-EXT-CONTEXT-POS` (243 ms, `hosts=True policy=True native_locked=True native_domains=example.net`), `W-PROFILE-TEST-CLEANUP` (`removed=True`, `profiles=0`, restauração `flow=READY`).
+
+**Não validado:** sincronização MQTT com HAOS (E06/D05), concessão A07 `uninstall_agent` e passkey no Safari/iPhone, persistência após reinício real do Windows, add-on HAOS/AdGuard/gateway (D03–D08), validação integrada D07/H06 e pendências Android (C03 real, C05, B04 usuário 150).
+
 ## Lote 2 — 17/12/2026 · coordenador, custódia, LAN, sincronização Android e agente Windows
 
 **Validação do Lote 1 (`a0d2241`).** 16 PASS / 1 FAIL (C04-SEARCH) / 1 SKIP (B1-06). Aprovados: B1-01 (80 ms), B1-04 (2 350 ms), B2-01 (13 740 + 1 670 ms), B2-01-reinstall, B2-02s (1 110 ms), B2-03, B1-02, B3-01, B3-02, C03-ENABLE, C02-01, C02-PRIV, C04-NEG, C04-HEADER (880 ms; decisão 158 ms, enforce 785 ms), C04-RESTORE, C03-RESTORE. Circunstância: o preflight registrou `0.2.0-b2` e hash divergente porque o harness começou durante a atualização; resultados aceitos e o preflight corrigido (H05).
@@ -196,7 +230,7 @@ O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lid
 - Alvos do catálogo entram somente quando instalados com o package ID exato (observação local). Candidatos não instalados não geram ação, e download e instalação continuam fora do escopo.
 - Sem hora confiável após reboot, o tempo desligado não conta: a sessão pode durar mais, nunca menos, e nunca é infinita. Isso resolve a pendência de relógio + reboot da etapa B0, sem depender do HA.
 - Watchdog: eventos só do usuário 0. O usuário 150 é coberto pelo alarme de 15 min.
-- Root suspende como "root": desinstalar o app não desfaz as suspensões (ver `docs/recovery.md`).
+- Root suspende como "root": desinstalar o app não desfaz as suspensões (procedimento de recuperação local, fora do repositório público).
 
 **Testes.** `:core:test` (JVM) e Detekt passando, `:app:assembleDebug` compilado. O lint do Android só roda na CI, porque o Maven limitou as requisições nesta máquina.
 

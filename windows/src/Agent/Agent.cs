@@ -43,6 +43,7 @@ public sealed class AgentHost
     public Mqtt? Transport { get; set; }
     public long? LastExtensionContactMs { get; set; }
     public string LastEnforce { get; private set; } = "";
+    public string? LastIpcError { get; set; }
     public Dictionary<string, string> Coverage { get; private set; } = [];
     private static readonly string BootId = "boot-" + (DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)).ToString("yyyyMMddHHmm");
 
@@ -121,23 +122,24 @@ public sealed class AgentHost
 
     // ---------------- perfis ----------------
 
-    public string AddProfile(string raw)
+    public string AddProfile(string raw, bool isTest = false)
     {
         var h = Profiles.Normalize(raw);
         if (h == null) return "invalid";
+        if (isTest && !h.StartsWith("rg_lab_", StringComparison.Ordinal)) return "test handle must start with rg_lab_";
         var d = Profiles.Digest(profileKey, h);
         if (State.Profiles.Any(p => p.Digest == d)) return "exists";
-        State.Profiles.Add(new ProfileDto { Id = Guid.NewGuid().ToString("N")[..12], Digest = d, Label = Profiles.Label(h) });
+        State.Profiles.Add(new ProfileDto { Id = Guid.NewGuid().ToString("N")[..12], Digest = d, Label = Profiles.Label(h), IsTest = isTest });
         return "added";
     }
 
     /// <summary>C04 no desktop: correspondência exata do nome do caminho com perfil cadastrado.</summary>
-    public bool Matches(string candidate)
+    public ProfileDto? MatchProfile(string candidate)
     {
         var h = Profiles.Normalize(candidate);
-        if (State.DetectorDisabled || h == null || Profiles.Reserved.Contains(h)) return false;
+        if (State.DetectorDisabled || h == null || Profiles.Reserved.Contains(h)) return null;
         var d = Profiles.Digest(profileKey, h);
-        return State.Profiles.Any(p => p.Digest == d);
+        return State.Profiles.FirstOrDefault(p => p.Digest == d);
     }
 
     // ---------------- enforcement ----------------
@@ -225,6 +227,7 @@ public sealed class AgentHost
         },
         ["uninstall_allowed"] = Engine.UninstallAllowed(State, c),
         ["last_enforce"] = LastEnforce,
+        ["last_ipc_error"] = LastIpcError,
     };
 
     private void WriteStatus(Clock c) => Atomic(StatusFile, JsonSerializer.SerializeToUtf8Bytes(Status(c), Json));

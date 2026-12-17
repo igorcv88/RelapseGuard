@@ -116,8 +116,12 @@ class WatchdogService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        EventStats.watchdogStarts.incrementAndGet()
         // Reinício pelo sistema (START_STICKY entrega intent nula): reconcilia para recalcular o modo.
-        if (intent == null) Enforcer.get(this).reconcileAsync("watchdog-restart")
+        if (intent == null) {
+            EventStats.watchdogRestarts.incrementAndGet()
+            Enforcer.get(this).reconcileAsync("watchdog-restart")
+        }
         return START_STICKY
     }
 

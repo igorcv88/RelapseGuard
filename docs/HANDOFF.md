@@ -87,7 +87,7 @@ Escopo: só fixtures sintéticas e usuário 0. Os estados exatos (AP, AP/PAR, PA
 - Sem garantia contra root livre: o proprietário mantém o controle administrativo, por definição do produto.
 - Coberturas aparecem como `NOT_SUPPORTED` no status em READY: é o rótulo de READY sem sessão, não falha (a confirmar ao revisar A08).
 - Executável Windows sem assinatura de código: o SmartScreen pode alertar.
-- **Decisão pendente do usuário:** `docs/recovery.md` é público e contém comandos de recuperação via root. Avaliar se o documento fica no repositório, se é reduzido, ou se migra para o fluxo do custodiante.
+- `docs/recovery.md` (recuperação administrativa com comandos root) **não é público**: está no `.gitignore` por decisão do usuário e existe só em cópia local. Não recriar, resumir nem citar seus comandos em arquivos versionados. Versões antigas permanecem no histórico do Git até eventual reescrita autorizada.
 
 ## 8. Artefatos (CI, por commit)
 
@@ -119,7 +119,7 @@ shellcheck -s sh device/android/*.sh
 - **Windows:** `docs/windows.md` (instalação como administrador, harness PowerShell, fora de sessão real).
 - **LAN/HA:** `docs/network-d06.md` (AdGuard Home e checklist do gateway; D07 agrupada depois das validações isoladas).
 - **Custódia:** `docs/threat-model.md` §A07 e o portal em `coordinator/relapseguard/web/`.
-- **Recuperação administrativa:** `docs/recovery.md`.
+- **Recuperação administrativa:** procedimento local do proprietário (fora do Git); o fluxo público é o do custodiante (A07) e da carência de 48 h.
 
 ## 10. Próxima ordem sugerida (do backlog §8)
 

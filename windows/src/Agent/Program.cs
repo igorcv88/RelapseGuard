@@ -35,6 +35,7 @@ var req = cmd switch
     "recover" when args.Length > 1 => new() { ["cmd"] = "recover", ["action"] = args[1] },
     "test" when args.Length > 2 => new() { ["cmd"] = "test", ["domain"] = args[1], ["minutes"] = int.Parse(args[2]) },
     "profile-add" when args.Length > 1 => new() { ["cmd"] = "profile_add", ["handle"] = args[1] },
+    "profile-add-test" when args.Length > 1 => new() { ["cmd"] = "profile_add_test", ["handle"] = args[1] },
     "profile-remove" when args.Length > 1 => new() { ["cmd"] = "profile_remove", ["id"] = args[1] },
     "policy" when args.Length > 2 => new() { ["cmd"] = "policy", ["session_hours"] = int.Parse(args[1]), ["dating_always_blocked"] = args[2] == "true" },
     "sync-config" when args.Length > 4 => new() { ["cmd"] = "sync_config", ["host"] = args[1], ["port"] = int.Parse(args[2]),

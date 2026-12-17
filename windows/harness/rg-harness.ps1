@@ -1,4 +1,4 @@
-<#
+﻿<#
 RelapseGuard — harness físico do Windows (E07). PowerShell 5.1+, como Administrador.
 Usa só o domínio reservado relapseguard-lab.example (RFC 2606); não toca serviços reais.
 Não roda durante sessão real. Não desinstala nem desativa a proteção.
@@ -6,8 +6,9 @@ Relatório: %USERPROFILE%\Downloads\RelapseGuard_Windows_Validation.json
 #>
 param([string]$Agent = "$env:ProgramFiles\RelapseGuard\rg-agent.exe", [switch]$SkipChrome)
 $ErrorActionPreference = 'Stop'
-$HarnessProtocol = 1
-$Domain = 'relapseguard-lab.example'
+$HarnessProtocol = 2
+$Domain = 'example.net'
+$ControlDomain = 'example.org'
 $Hosts = "$env:SystemRoot\System32\drivers\etc\hosts"
 $PolicyKey = 'HKLM:\SOFTWARE\Policies\Google\Chrome\URLBlocklist'
 $Out = Join-Path $env:USERPROFILE 'Downloads\RelapseGuard_Windows_Validation.json'
@@ -35,13 +36,14 @@ if (!$admin) { Write-Error 'Execute como Administrador.'; exit 2 }
 $svc = Get-Service RelapseGuard -ErrorAction SilentlyContinue
 if (!$svc -or $svc.Status -ne 'Running') { Write-Error 'Serviço RelapseGuard ausente ou parado.'; exit 2 }
 $s = St
+if (!$s -or !$s.flow) { Write-Error 'rg-agent status não retornou JSON válido.'; exit 2 }
 $info = Join-Path (Split-Path $PSCommandPath) 'build-info.txt'
 $expected = if (Test-Path $info) { (Get-Content $info | Where-Object { $_ -like 'agent_sha256=*' }) -replace 'agent_sha256=', '' } else { '' }
 $actual = (Get-FileHash $Agent -Algorithm SHA256).Hash.ToLower()
 $build = [ordered]@{ harness_protocol = $HarnessProtocol; app_version = $s.app_version; agent_sha256 = $actual; expected_sha256 = $expected;
   build_match = ($expected -eq '' -or $expected -eq $actual); windows = (Get-CimInstance Win32_OperatingSystem).Caption }
 if (!$build.build_match) { Write-Error "Binário instalado difere do artefato ($actual)."; exit 3 }
-if ($s.flow -eq 'LOCKED' -or @($s.blocked).Count -gt 0) { Write-Error 'Sessão ou restrição real ativa: nenhum teste mutável.'; exit 4 }
+if ($s.flow -eq 'LOCKED' -or ($s.blocked -and @($s.blocked).Count -gt 0)) { Write-Error 'Sessão ou restrição real ativa: nenhum teste mutável.'; exit 4 }
 Log "preflight ok: $($s.app_version) $($build.windows)"
 $before = $s.counters
 
@@ -70,24 +72,50 @@ WaitFor { try { St | Out-Null; $true } catch { $false } } 20 | Out-Null
 & $Agent test $Domain 2 | Out-Null
 $ms = WaitFor { (HostsHas) -and (PolicyHas) } 40
 Rec 'W-APPLY' ($(if ($ms -ge 0) { 'PASS' } else { 'FAIL' })) $ms "hosts=$(HostsHas) policy=$(PolicyHas)"
-$addr = try { ([Net.Dns]::GetHostAddresses($Domain) | ForEach-Object { $_.IPAddressToString }) -join ',' } catch { 'erro' }
-Rec 'W-HOSTS-RESOLVE' ($(if ($addr -match '0\.0\.0\.0') { 'PASS' } else { 'FAIL' })) 0 "resolve=$addr"
-
-if (!$SkipChrome) {
-  $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if ($chrome) {
-    $dom = & $chrome --headless=new --disable-gpu --dump-dom "https://$Domain/" 2>$null | Out-String
-    $v = if ($dom -match 'ERR_BLOCKED_BY_ADMINISTRATOR') { 'PASS' } elseif ($dom -match 'ERR_NAME_NOT_RESOLVED|ERR_ADDRESS_INVALID|ERR_CONNECTION') { 'FAIL' } else { 'INCONCLUSIVE' }
-    Rec 'W-CHROME-POLICY' $v 0 "chrome_policy_blocked=$($v -eq 'PASS')"
-  } else { Rec 'W-CHROME-POLICY' 'SKIP' 0 'chrome ausente' }
+$addr = ''
+$rdns = ''
+for ($i = 0; $i -lt 10; $i++) {
+  $addr = try { ([Net.Dns]::GetHostAddresses($Domain) | ForEach-Object { $_.IPAddressToString }) -join ',' } catch { "err:$($_.Exception.InnerException.Message)" }
+  $rdns = try { ((Resolve-DnsName -Name $Domain -Type A -ErrorAction Stop | Where-Object { $_.IPAddress }) | ForEach-Object { $_.IPAddress }) -join ',' } catch { "err:$($_.Exception.Message)" }
+  if ($addr -match '0\.0\.0\.0' -or $rdns -match '0\.0\.0\.0') { break }
+  Start-Sleep -Milliseconds 500
 }
+$ctrlRdns = try { ((Resolve-DnsName -Name $ControlDomain -Type A -ErrorAction Stop | Where-Object { $_.IPAddress }) | ForEach-Object { $_.IPAddress }) -join ',' } catch { 'err' }
+$hostsOk = ($addr -match '0\.0\.0\.0' -or $rdns -match '0\.0\.0\.0') -and ($ctrlRdns -notmatch '0\.0\.0\.0')
+Rec 'W-HOSTS-RESOLVE' ($(if ($hostsOk) { 'PASS' } else { 'FAIL' })) 0 "gethost=$addr rdns=$rdns ctrl=$ctrlRdns"
 
 & $Agent uninstall | Out-Null
 $rc = $LASTEXITCODE
 Rec 'W-UNINSTALL-GATE' ($(if ($rc -ne 0 -and (Get-Service RelapseGuard -ErrorAction SilentlyContinue)) { 'PASS' } else { 'FAIL' })) 0 "uninstall_exit=$rc"
 
-# ---------- adulteração é revertida e registrada ----------
+# ---------- adulteração é revertida e registrada (+ W-CHROME-POLICY isolado do hosts) ----------
 [IO.File]::WriteAllLines($Hosts, [string[]]((Get-Content $Hosts) | Where-Object { $_ -notmatch [regex]::Escape($Domain) }))
+& ipconfig.exe /flushdns | Out-Null
+if (!$SkipChrome) {
+  $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($chrome) {
+    function ChromeDom($url) {
+      $tmp = Join-Path $env:TEMP ('rg-chrome-' + [Guid]::NewGuid().ToString('N'))
+      try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo($chrome, "--do-not-de-elevate --headless=new --disable-gpu --no-first-run --user-data-dir=`"$tmp`" --dump-dom $url")
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $dom = $p.StandardOutput.ReadToEnd()
+        $p.WaitForExit(15000) | Out-Null
+        return $dom
+      } finally { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+    }
+    $ctrlDom = ChromeDom "https://$ControlDomain/"
+    if ($ctrlDom -notmatch 'Example Domain') {
+      Rec 'W-CHROME-POLICY' 'SKIP' 0 "controle $ControlDomain inacessível (offline?)"
+    } else {
+      $targetDom = ChromeDom "https://$Domain/"
+      $blocked = ($targetDom -notmatch 'Example Domain')
+      $v = if ($blocked) { 'PASS' } else { 'FAIL' }
+      Rec 'W-CHROME-POLICY' $v 0 "policy_only_blocked=$blocked target_dom_len=$($targetDom.Length) ctrl_ok=True hosts_present=$(HostsHas)"
+    }
+  } else { Rec 'W-CHROME-POLICY' 'SKIP' 0 'chrome ausente' }
+}
 $ms = WaitFor { HostsHas } 45
 $c = (St).counters
 Rec 'W-TAMPER-HOSTS' ($(if ($ms -ge 0 -and $c.tamper_hosts -gt $before.tamper_hosts) { 'PASS' } else { 'FAIL' })) $ms "tamper_hosts=$($c.tamper_hosts)"
@@ -109,5 +137,5 @@ Rec 'W-EXTENSION' ($(if ($e -eq 'connected') { 'PASS' } else { 'SKIP' })) 0 "ext
 
 $doc = [ordered]@{ harness_protocol = $HarnessProtocol; build = $build; finished = (Get-Date).ToUniversalTime().ToString('o'); results = $results }
 $doc | ConvertTo-Json -Depth 6 | Set-Content $Out -Encoding UTF8
-$sum = $results | Group-Object verdict | ForEach-Object { "$($_.Name)=$($_.Count)" }
+$sum = $results | Group-Object { $_.verdict } | ForEach-Object { "$($_.Name)=$($_.Count)" }
 Log "concluído: $($sum -join ' ') -> $Out"

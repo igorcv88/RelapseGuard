@@ -110,6 +110,10 @@ class Enforcer private constructor(private val app: Context) {
     @Synchronized
     fun evaluateRisk(signal: ContextSignal): Decision = risk.evaluate(signal, profiles, ProfileKey)
 
+    /** C06: invalida vereditos anteriores ao mudar de contexto/tela no mesmo pacote. */
+    @Synchronized
+    fun invalidateRiskContext(pkg: String): Int = risk.invalidatePackage(pkg)
+
     /**
      * C04: gatilho do detector. Perfil real inicia a sessão completa (RISK_TRIGGER/KNOWN_PROFILE);
      * perfil de teste inicia somente o teste curto sobre a fixture social de laboratório.
@@ -550,7 +554,7 @@ class Enforcer private constructor(private val app: Context) {
         val wanted = desired - plan.refused
         val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
         val execution = when {
-            !active -> CoverageStatus.NOT_SUPPORTED
+            !active -> CoverageStatus.IDLE
             unclear.isNotEmpty() -> CoverageStatus.DEGRADED
             wanted.isEmpty() -> CoverageStatus.NO_TARGETS
             wanted.all { finalState[it] == true } -> CoverageStatus.APPLIED
@@ -558,7 +562,7 @@ class Enforcer private constructor(private val app: Context) {
         }
         val unverified = catalog.services.filter { it.category in flow.blocked }.sumOf { sv -> sv.packages.count { !it.evidence.enforceable } }
         val install = when {
-            !active -> CoverageStatus.NOT_SUPPORTED
+            !active -> CoverageStatus.IDLE
             phFailed.isNotEmpty() -> CoverageStatus.FAILED
             unverified > 0 || unclear.isNotEmpty() -> CoverageStatus.DEGRADED
             wantedPh.isEmpty() -> CoverageStatus.NO_TARGETS
@@ -574,7 +578,7 @@ class Enforcer private constructor(private val app: Context) {
                         Capability.INSTALL to install,
                         // Download pela loja não é observável; o placeholder só impede a instalação.
                         Capability.DOWNLOAD to when {
-                            !active -> CoverageStatus.NOT_SUPPORTED
+                            !active -> CoverageStatus.IDLE
                             wantedPh.isEmpty() && unverified == 0 -> CoverageStatus.NO_TARGETS
                             // Só depois da criação da sessão: nunca completo.
                             else -> CoverageStatus.DEGRADED
@@ -615,7 +619,7 @@ class Enforcer private constructor(private val app: Context) {
                 webCleaned = true
                 return WebResult(
                     when {
-                        !active -> CoverageStatus.NOT_SUPPORTED
+                        !active -> CoverageStatus.IDLE
                         unverified > 0 -> CoverageStatus.DEGRADED
                         else -> CoverageStatus.NO_TARGETS
                     },

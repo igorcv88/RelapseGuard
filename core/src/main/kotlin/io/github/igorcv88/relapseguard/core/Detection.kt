@@ -95,12 +95,14 @@ data class ProfileRegistry(
     }
 }
 
-/** C03/C04 — Sinal de contexto extraído da tela (sem texto livre: só candidatos a usuário). */
+/** C03/C04/C05 — Sinal de contexto extraído da tela (sem texto livre: só candidatos a usuário). */
 enum class ContextKind {
     /** Nome no cabeçalho da tela: perfil aberto ou conversa. */
     HEADER,
     /** Texto digitado no campo de busca/entrada focado. */
     SEARCH,
+    /** Reavaliação determinística do cabeçalho ao focar/compor em conversa (C05, sem ler corpo da mensagem). */
+    COMPOSE,
 }
 
 data class ContextSignal(
@@ -137,7 +139,9 @@ class RiskEngine(
     private val labPackages: Set<String>,
     private val dedupeMs: Long = 60_000,
 ) {
-    private val recent = HashMap<String, Pair<String, Long>>() // profileId -> (windowKey, elapsed)
+    private data class RecentHit(val packageName: String, val windowKey: String, val elapsedMs: Long)
+
+    private val recent = HashMap<String, RecentHit>() // profileId -> último acerto
 
     fun evaluate(signal: ContextSignal, registry: ProfileRegistry, digest: ProfileDigest): Decision {
         if (signal.packageName !in monitored || signal.candidates.isEmpty()) return Decision.None
@@ -146,11 +150,18 @@ class RiskEngine(
         // Real dispara só em app real; teste dispara só no laboratório e, em app real, apenas observa.
         val hit = matches.firstOrNull { it.test == lab } ?: matches.firstOrNull { it.test && !lab } ?: return Decision.None
         val last = recent[hit.id]
-        if (last != null && last.first == signal.windowKey && signal.elapsedMs - last.second < dedupeMs) {
+        if (last != null && last.windowKey == signal.windowKey && signal.elapsedMs - last.elapsedMs < dedupeMs) {
             return Decision.Duplicate(hit.id, act = !(hit.test && !lab))
         }
-        recent[hit.id] = signal.windowKey to signal.elapsedMs
+        recent[hit.id] = RecentHit(signal.packageName, signal.windowKey, signal.elapsedMs)
         return if (hit.test && !lab) Decision.Observed(hit.id, signal.kind) else Decision.Trigger(hit.id, signal.kind, hit.test)
+    }
+
+    /** C06: mudança de contexto/tela invalida vereditos anteriores daquele pacote (apps single-Activity). */
+    fun invalidatePackage(packageName: String): Int {
+        val before = recent.size
+        recent.entries.removeIf { it.value.packageName == packageName }
+        return before - recent.size
     }
 }
 

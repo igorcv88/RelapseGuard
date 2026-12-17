@@ -54,7 +54,7 @@ dotnet test windows/tests/Core.Tests && dotnet publish windows/src/Agent -c Rele
 shellcheck -s sh device/android/*.sh
 ```
 
-Requer JDK 21, Android SDK 36, Python 3.11+ e .NET 8 SDK. Modelo de ameaça: [docs/threat-model.md](docs/threat-model.md). A CI roda os mesmos passos em cada push e PR e publica um APK temporário assinado com o harness e as fixtures. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
+Requer JDK 21, Android SDK 36, Python 3.11+ e .NET 8 SDK. Modelo de ameaça: [docs/threat-model.md](docs/threat-model.md). A CI roda os mesmos passos em cada push e PR e publica um APK temporário assinado com o harness e as fixtures. O procedimento de recuperação administrativa (com comandos root) não é publicado: fica fora do Git, em cópia local do proprietário.
 
 ## Privacidade
 

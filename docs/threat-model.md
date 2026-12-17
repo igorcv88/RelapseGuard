@@ -51,7 +51,7 @@ dispositivo, D08), nunca silenciosamente aceita.
   dispositivo, ação e prazos.
 - Sem custodiante, ou se o custodiante ficar indisponível, vale o caminho com carência de 48 h
   (inclusive para trocar de custodiante). Manutenção legítima do sistema e recuperação de
-  emergência continuam possíveis (`docs/recovery.md`).
+  emergência continuam possíveis (procedimento local do proprietário, fora do repositório público).
 
 ## Não objetivos
 
