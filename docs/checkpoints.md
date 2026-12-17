@@ -8,10 +8,12 @@
 - `B08` (`Enforcer.kt`): reconfirmação de identidade (`PlaceholderIdentityCheck`, marcador + certificado) no ponto exato da remoção do placeholder.
 - `B04` + `B09` (`rg-harness.sh`): modo curto `m1pend` agrupando `B1-06` (usuário 150) e `B09-SESSION-COMMIT` / `B09-SESSION-RESTORE` (sessão `PackageInstaller` sem `--pkg` com `lab-highver.apk`).
 
-**Evidência física (`4825620`, protocolo 7, `build_match=yes`):**
-- `B09-SESSION-COMMIT` **PASS** (80 ms, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, placeholder intacto).
+**Evidência física (`4825620`, protocolo 7, `build_match=yes`, com `user_150=running`):**
+- `B1-06-u0` **PASS** (apply 80 ms, revert 2 370 ms, `cross_user=false` — confirma fallback `own_user` + alarme no Android 17/SDK 37).
+- `B1-06-u150` **SKIP** (`not installed` — `cmd package install --user all` não instalou na Pasta Segura/Knox).
+- `B1-06-restore` **PASS** (`still_suspended_users=[]`).
+- `B09-SESSION-COMMIT` **PASS** (30–80 ms, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, placeholder intacto).
 - `B09-SESSION-RESTORE` **PASS** (remoção na expiração com reconfirmação B08).
-- `B1-06` **SKIP** (`user_150=not_running` — Pasta Segura bloqueou antes da execução).
 
 ## Android C02–C07 + B13 — 17/12/2026 · detector determinístico no Instagram real (`454.0.0.0.55`)
 
