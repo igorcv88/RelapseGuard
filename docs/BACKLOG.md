@@ -171,7 +171,7 @@ Preservar WhatsApp, telefonia, saúde, autenticação, trabalho e recuperação 
 | 17/12/2026 | `5814c36` | registros de CI no backlog (build validado fisicamente) | verde | H05 aprovado; B07 matriz inconclusiva (harness); latência localizada; C04-SEARCH inconclusivo (precondição); C02/C03 PASS; B1-06 SKIP |
 | 17/12/2026 | `87af7b4` | harness protocolo 5: captura B07, abertura C04-SEARCH, métricas JSON, modos curtos; ciclo de vida na fixture | verde (3 jobs; artefatos Android, Windows e add-on) | pendente |
 | 17/12/2026 | `73cd615` | registro de CI (build validado fisicamente, protocolo 5) | verde | C04-SEARCH, abertura, C02/C03, H01/H05 e controles B07 aprovados; matriz B07 não executada (duração 3 min recusada); latência PM ≈11 s registrada |
-| 17/12/2026 | (este) | harness protocolo 6: `b07cap` com 5 min, pré-condições de sessão/suspensão, verificação de durações no CI | ver PR | pendente |
+| 17/12/2026 | `d7bc438` | harness protocolo 6: `b07cap` com 5 min, pré-condições de sessão/suspensão, verificação de durações no CI | verde (3 jobs, inclui verificação de durações) | pendente |
 
 ## 8. Próximos passos
 
