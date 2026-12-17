@@ -163,11 +163,11 @@ Preservar WhatsApp, telefonia, saúde, autenticação, trabalho e recuperação 
 | 17/12/2026 | `3f04752` | C02/C04 núcleo; correção do retry (A06) | verde | — (JVM) |
 | 17/12/2026 | `2f8a70f` | C02–C04/C06/C07/A08 no app; fixture social; harness H05 | build, assinatura e artefato ok; shellcheck falhou (SC2086), corrigido no checkpoint seguinte | pendente |
 | 17/12/2026 | `a0d2241` | D01 (Kotlin + Python, casos compartilhados), modo `observe`, backlog | verde | 16 PASS / 1 FAIL (C04-SEARCH) / 1 SKIP (B1-06) |
-| 17/12/2026 | `e5810d6` | H05 integridade, matriz B07 (`reg5`), timing por fase, diagnóstico C04-SEARCH, D03 envelope, D04 coordenador | ver §8 | pendente |
-| 17/12/2026 | `1f37da5` | A07 custodiante (WebAuthn), portal, ponte MQTT, add-on HAOS | ver §8 | — (sem aparelho) |
+| 17/12/2026 | `e5810d6` | H05 integridade, matriz B07 (`reg5`), timing por fase, diagnóstico C04-SEARCH, D03 envelope, D04 coordenador | verde | pendente |
+| 17/12/2026 | `1f37da5` | A07 custodiante (WebAuthn), portal, ponte MQTT, add-on HAOS | verde | — (sem aparelho) |
 | 17/12/2026 | `b0a4632` | D06 adaptador AdGuard, modelo de ameaça, backlog R8/R9 | verde | — |
-| 17/12/2026 | `b2d9c07` | D05 cliente Android (MQTT, recuperação no aparelho), 0.4.0-lote2 | ver PR | pendente |
-| 17/12/2026 | (este) | E02–E07 agente Windows, extensão, harness PowerShell | ver PR | pendente |
+| 17/12/2026 | `b2d9c07` | D05 cliente Android (MQTT, recuperação no aparelho), 0.4.0-lote2 | verde | pendente |
+| 17/12/2026 | `e947522`, `b2c5c4e` | E02–E07 agente Windows, extensão, harness PowerShell; avisos de terceiros | verde (`b2c5c4e`; artefatos Android, Windows e add-on) | pendente |
 
 ## 8. Próximos passos
 
