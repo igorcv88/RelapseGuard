@@ -35,7 +35,7 @@ Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não cont�
 
 Executa em uma única rodada, fora de sessão real e sem disparar restrições reais no Instagram:
 1. **Automatizado (sem toque, ~3 min):** `B13-A11Y-DROP` (queda de acessibilidade detectada no `status.json`), `B13-KILL` (`kill -9` durante teste sintético de 2 min na fixture `lab.target`, preservando suspensão e recuperando o processo) e `B13-ESSENTIAL` (serviços essenciais preservados).
-2. **Interativo no Instagram real (4 passos curtos, ~2 min):** informa em tempo de execução uma conta pública institucional/de marca (nunca pessoa, nunca gravada em arquivo ou log). Coleta `C03-REAL-FEED`, `C03-REAL-SEARCH`, `C03-REAL-HEADER`, `C03-REAL-INVALIDATE` (C06) e `C03-REAL-NOACTION`, com métricas estruturais sanitizadas (`ig_events`, `header_signals`, `text_events`, `search_signals`, `compose_signals`, `observed_header/search/compose`, `ig_root_mismatch`, `ig_empty_candidates`, `ig_nodes_limit_hit`, `context_invalidations`).
+2. **Interativo no Instagram real (5 passos curtos, ~2 min):** informa em tempo de execução uma conta pública institucional/de marca (nunca pessoa, nunca gravada em arquivo ou log). Coleta `C03-REAL-FEED`, `C03-REAL-SEARCH`, `C03-REAL-HEADER`, `C05-REAL-COMPOSE` (foco no compositor de DM sem digitar/enviar), `C03-REAL-INVALIDATE` (C06) e `C03-REAL-NOACTION`, com métricas estruturais sanitizadas (`ig_events`, `header_signals`, `text_events`, `search_signals`, `compose_signals`, `observed_header/search/compose`, `ig_root_mismatch`, `ig_empty_candidates`, `ig_nodes_limit_hit`, `context_invalidations`).
 
 ```sh
 su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh igdiag"
