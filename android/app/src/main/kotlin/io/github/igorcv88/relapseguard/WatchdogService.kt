@@ -31,7 +31,10 @@ import io.github.igorcv88.relapseguard.core.FlowStatus
  */
 class WatchdogService : Service() {
     private val handler = Handler(Looper.getMainLooper())
-    private val reconcile = Runnable { Enforcer.get(this).reconcileAsync("watchdog") }
+    private val reconcile = Runnable {
+        EventStats.debounceFired()
+        Enforcer.get(this).reconcileAsync("watchdog")
+    }
     private var registered = false
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

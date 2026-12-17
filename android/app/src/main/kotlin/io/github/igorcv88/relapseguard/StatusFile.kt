@@ -74,6 +74,8 @@ object StatusFile {
                     .put("pending_removals", s.profileRemovals.size)
                     .put("events", DetectorStats.events.get())
                     .put("signals", DetectorStats.signals.get())
+                    .put("text_events", DetectorStats.textEvents.get())
+                    .put("search_signals", DetectorStats.searchSignals.get())
                     .put("triggers", DetectorStats.triggers.get())
                     .put("test_triggers", DetectorStats.testTriggers.get())
                     .put("duplicates", DetectorStats.duplicates.get())
@@ -82,6 +84,8 @@ object StatusFile {
                     .put("last_decision_latency_ms", DetectorStats.lastDecisionLatencyMs.get())
                     .put("last_trigger_to_enforce_ms", DetectorStats.lastTriggerToEnforceMs.get()),
             )
+            .put("timing", ReconcileTiming.last ?: JSONObject.NULL)
+            .put("timing_placeholder", ReconcileTiming.lastPlaceholder ?: JSONObject.NULL)
             .put(
                 "health",
                 JSONObject()

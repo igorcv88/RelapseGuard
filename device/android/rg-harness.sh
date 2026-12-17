@@ -1,10 +1,11 @@
 #!/system/bin/sh
 # RelapseGuard — harness de validação física (B1.1/B2/B3). Executa no próprio aparelho, como root.
 #
-# Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [regress|run|play|preflight|cleanup]"
-#   regress    (padrão) só as pendências: B2-01 com correlação de status, download por sessão
-#              (B2-02s), multipart (B2-03), eventos (B1-04), web (B3), perfil secundário e o
-#              detector de perfis (C02–C04) sobre a fixture social.
+# Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [modo]"
+#   regress    (padrão) só as pendências após o Lote 1: matriz privilegiada do placeholder (B07)
+#              com controles positivos, latência fria/morna decomposta, busca do detector com
+#              diagnóstico (C04-SEARCH) e perfil secundário (B1-06).
+#   lote1      a regressão do Lote 1 (B2-01, B2-02s, B2-03, B1-04, B3, detector completo).
 #   detector   só o detector (C02–C04).
 #   observe    opcional, 3 interações: detector na versão real do Instagram com um perfil de
 #              teste público (só contagem; nenhuma ação, sessão ou suspensão).
@@ -143,17 +144,41 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
   wait_for 120 ready
 }
 
+# ---------- integridade do build (H05) ----------
+HARNESS_PROTOCOL=4
+binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
+installed_sha() {
+  b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
+  [ -n "$b" ] && sha256sum "$b" | cut -d' ' -f1
+}
+bundled_sha() { b=$(find "$HERE" -maxdepth 1 -name 'RelapseGuard-*.apk' 2>/dev/null | head -1); [ -n "$b" ] && sha256sum "$b" | cut -d' ' -f1; }
+build_ok() {
+  e=$(binfo apk_sha256); [ -n "$e" ] || e=$(bundled_sha)
+  [ -n "$e" ] && [ "$(installed_sha)" = "$e" ] && [ "$(vname "$APP")" = "$(binfo version_name)" ]
+}
+build_check() { # 0 = instalado == artefato; espera até 180 s por uma atualização em andamento
+  [ -f "$HERE/build-info.txt" ] || { log "build-info.txt ausente no artefato"; return 2; }
+  [ "$(binfo harness_protocol)" = "$HARNESS_PROTOCOL" ] || { log "harness ($HARNESS_PROTOCOL) e artefato ($(binfo harness_protocol)) de versões diferentes"; return 2; }
+  build_ok && return 0
+  log "aguardando a atualização do RelapseGuard terminar (até 180 s)..."
+  wait_for 180 build_ok >/dev/null
+}
+
 # ---------- preflight ----------
 preflight() {
   mkdir -p "$WORK"; : > "$WORK/pre.tsv"
   pf() { printf '%s\t%s\n' "$1" "$(clean "$2")" >> "$WORK/pre.tsv"; }
   pf uid "$(id -u)"
   pf android "$(getprop ro.build.version.release) sdk=$(getprop ro.build.version.sdk)"
+  pf harness_protocol "$HARNESS_PROTOCOL"
+  # H05: o build testado precisa ser o do artefato. Espera a atualização em andamento terminar.
+  build_check; BUILD=$?
   pf app_version "$(vname "$APP")"
-  base=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
-  pf app_base_sha256 "$( [ -n "$base" ] && sha256sum "$base" | cut -d' ' -f1)"
-  bundled=$(find "$HERE" -maxdepth 1 -name 'RelapseGuard-*.apk' 2>/dev/null | head -1)
-  pf bundled_apk_sha256 "$( [ -n "$bundled" ] && sha256sum "$bundled" | cut -d' ' -f1)"
+  pf app_base_sha256 "$(installed_sha)"
+  pf bundled_apk_sha256 "$(bundled_sha)"
+  pf expected_version "$(binfo version_name)"
+  pf expected_commit "$(binfo commit)"
+  pf build_match "$([ $BUILD = 0 ] && echo yes || echo no)"
   pf users "$(users | tr '\n' ' ')"
   for u in $(users); do pf "user_$u" "$(user_running "$u" && echo running || echo not_running)"; done
   pf battery_exempt "$(dumpsys deviceidle whitelist </dev/null 2>/dev/null | grep -c ",$APP,")"
@@ -171,7 +196,11 @@ preflight() {
     done
   done
   [ "$(id -u)" = 0 ] || { log "precisa de root (su)"; return 1; }
-  [ -n "$base" ] || { log "RelapseGuard não instalado"; return 1; }
+  [ -n "$(installed_sha)" ] || { log "RelapseGuard não instalado"; return 1; }
+  if [ "$BUILD" != 0 ]; then
+    log "build instalado difere do artefato (versão $(vname "$APP"), esperado $(binfo version_name)); instale RelapseGuard-*.apk deste artefato e rode de novo"
+    return 3
+  fi
   [ -f "$STATUS" ] || { log "status.json ausente: abra o RelapseGuard uma vez e conceda root"; return 1; }
   if real_session; then log "sessão real ativa: nenhum teste mutável será executado"; return 2; fi
   return 0
@@ -489,6 +518,74 @@ reg2() {
 # R3: perfil secundário, se estiver em execução (ex.: Pasta Segura desbloqueada antes do teste).
 reg3() { stage3; }
 
+# ---------- B07: barreiras do placeholder sob instalação privilegiada (só fixtures) ----------
+cause() { printf '%s' "$1" | grep -o 'INSTALL_[A-Z_]*\|Success' | head -1; }
+pm_try() { # FLAGS APK -> linha de resultado do PM (instalação como root no usuário 0)
+  cp "$2" "$WORK/t.apk" && chmod 644 "$WORK/t.apk"
+  # shellcheck disable=SC2086
+  timeout 90 cmd package install --user 0 $1 "$WORK/t.apk" </dev/null 2>&1 | tr -d '\r' | tail -1
+}
+ph_ours() { is_placeholder "$LAB_T" && settle && listed_ph "$LAB_T"; }
+tj() { compact | grep -o "\"$1\":{[^}]*{[^}]*}[^}]*{[^}]*}[^}]*}" | sed "s/\"$1\"://; s/\"//g" | cut -c1-400; }
+ph_cache() { rm -f "/data/user/0/$APP/files/placeholders/ph-$LAB_T.apk"; } # força geração+assinatura (só da fixture)
+
+# latência da criação do placeholder após remoção do alvo; $1 = cold|warm, $2 = minutos do teste
+ph_latency() {
+  lab_uninstall "$LAB_T"; r=$(lab_install 0 "$HERE/lab-target.apk")
+  installed 0 "$LAB_T" || { result "B07-LAT-$1" INCONCLUSIVE 0 "fixture instalada" "$r" "pré-condição"; return 1; }
+  [ "$1" = cold ] && ph_cache
+  start_test "${2:-2}"; wait_for 30 suspended 0 "$LAB_T" >/dev/null
+  t0=$(now_ms)
+  timeout 60 cmd package uninstall "$LAB_T" </dev/null >/dev/null 2>&1
+  pm=$(wait_for 60 is_placeholder "$LAB_T") && st=PASS || st=FAIL
+  ok=$(wait_for 20 ph_settled "$t0" "$LAB_T") || st=FAIL
+  result "B07-LAT-$1" "$st" "$pm" "placeholder após remoção, com decomposição de latência" \
+    "pm_ms=$pm status_settled_ms=$ok timing_placeholder={$(tj timing_placeholder)}"
+}
+
+reg5() {
+  for f in lab-highver.apk lab-controlv2.apk; do
+    [ -f "$HERE/$f" ] || { result B07-CTRL-DOWNGRADE SKIP 0 "fixtures B07" "$f ausente" "artefato antigo"; return; }
+  done
+  baseline
+  # Controle positivo 1: o downgrade privilegiado (-d) funciona como root para um app depurável.
+  r1=$(pm_try "" "$HERE/lab-controlv2.apk"); r2=$(pm_try "" "$HERE/lab-control.apk"); r3=$(pm_try "-d" "$HERE/lab-control.apk")
+  st=PASS; [ "$(cause "$r1")" = Success ] && [ "$(cause "$r2")" != Success ] && [ "$(cause "$r3")" = Success ] && [ "$(vname "$LAB_C")" = lab-1 ] || st=INCONCLUSIVE
+  result B07-CTRL-DOWNGRADE "$st" 0 "controle: -d permite downgrade de app depurável; sem -d é recusado" "v2=$(cause "$r1") sem_d=$(cause "$r2") com_d=$(cause "$r3") version_after=$(vname "$LAB_C")"
+  CTRL_D=$st; lab_uninstall "$LAB_C"
+  # Controle positivo 2: a fixture highver instala por cima do alvo quando o certificado coincide.
+  lab_uninstall "$LAB_T"; r1=$(pm_try "" "$HERE/lab-target.apk"); r2=$(pm_try "" "$HERE/lab-highver.apk")
+  st=PASS; [ "$(cause "$r1")" = Success ] && [ "$(cause "$r2")" = Success ] && [ "$(vname "$LAB_T")" = lab-highver ] || st=INCONCLUSIVE
+  result B07-CTRL-CERT "$st" 0 "controle: versionCode maior e mesmo certificado instala" "alvo=$(cause "$r1") highver=$(cause "$r2") version_after=$(vname "$LAB_T")"
+  CTRL_C=$st; lab_uninstall "$LAB_T"
+
+  # Latência fria (gera e assina) com decomposição; a sessão segue para a matriz.
+  ph_latency cold 5 || return
+  wait_for 30 ph_ours >/dev/null || { result B07-CONV INCONCLUSIVE 0 "placeholder próprio presente" "version=$(vname "$LAB_T")" "pré-condição"; return; }
+  r=$(pm_try "" "$HERE/lab-target.apk"); c=$(cause "$r")
+  st=FAIL; [ "$c" = INSTALL_FAILED_VERSION_DOWNGRADE ] && is_placeholder "$LAB_T" && st=PASS
+  result B07-CONV "$st" 0 "instalação convencional recusada por versionCode" "causa=$c placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
+  r=$(pm_try "-d" "$HERE/lab-target.apk"); c=$(cause "$r")
+  case "$c" in
+    INSTALL_FAILED_VERSION_DOWNGRADE|INSTALL_FAILED_UPDATE_INCOMPATIBLE) st=PASS ;;
+    *) st=FAIL ;;
+  esac
+  is_placeholder "$LAB_T" || st=FAIL
+  [ "$st" = PASS ] && [ "$CTRL_D" != PASS ] && st=INCONCLUSIVE
+  result B07-DOWNGRADE "$st" 0 "downgrade privilegiado (-d, root) recusado; placeholder não depurável" "causa=$c controle_d=$CTRL_D placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
+  r=$(pm_try "" "$HERE/lab-highver.apk"); c=$(cause "$r")
+  st=FAIL; [ "$c" = INSTALL_FAILED_UPDATE_INCOMPATIBLE ] && is_placeholder "$LAB_T" && st=PASS
+  [ "$st" = PASS ] && [ "$CTRL_C" != PASS ] && st=INCONCLUSIVE
+  result B07-CERT "$st" 0 "versionCode maior, outro certificado: recusa só pela assinatura" "causa=$c controle_cert=$CTRL_C placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
+  r=$(pm_try "-d" "$HERE/lab-highver.apk"); c=$(cause "$r")
+  st=FAIL; [ "$c" = INSTALL_FAILED_UPDATE_INCOMPATIBLE ] && is_placeholder "$LAB_T" && st=PASS
+  result B07-CERT-D "$st" 0 "certificado também barra com -d" "causa=$c placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
+  wait_expiry >/dev/null; wait_for 60 not is_placeholder "$LAB_T" >/dev/null
+  # Latência morna (APK do placeholder em cache).
+  ph_latency warm && { wait_expiry >/dev/null; wait_for 60 not is_placeholder "$LAB_T" >/dev/null; }
+  lab_uninstall "$LAB_T"
+}
+
 # ---------- detector (C02–C04): perfil de teste sintético na fixture social ----------
 a11y_get() { v=$(settings get secure "$1" </dev/null 2>/dev/null); [ "$v" = null ] && v=""; printf '%s' "$v"; }
 a11y_restore() { # volta exatamente à lista do usuário salva antes da etapa
@@ -511,10 +608,17 @@ social_open() { # [extras...]
   timeout 20 am start -W --user 0 -n "$LAB_S/$LAB_ACT" "$@" </dev/null >/dev/null 2>&1
 }
 top_activity() { dumpsys activity activities </dev/null 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity' | grep -o '[a-z0-9_.]*/[A-Za-z0-9_.]*' | head -1; }
-det_connected() { reconcile; sleep 1; [ "$(det_field connected)" = true ]; }
+# settle: pede reconciliação e espera um status publicado depois do pedido (contadores consistentes).
+settle() { t=$(now_ms); reconcile; wait_for 15 fresh_status "$t" >/dev/null; }
+det_connected() { settle; [ "$(det_field connected)" = true ]; }
 test_profiles_ge() { [ "$(det_field test_profiles)" -ge "$1" ] 2>/dev/null; }
 s_suspended() { suspended 0 "$LAB_S"; }
-test_profiles_zero() { reconcile; sleep 1; [ "$(det_field test_profiles)" = 0 ]; }
+test_profiles_zero() { settle; [ "$(det_field test_profiles)" = 0 ]; }
+sdiag() { sed -n "s/.*$1=\([0-9]*\).*/\1/p" "/data/user/0/$LAB_S/files/diag" 2>/dev/null; }
+social_fg() { [ "$(sdiag foreground)" = 1 ] && top_activity | grep -q "^$LAB_S/"; }
+social_focus() { [ "$(sdiag focus)" = 1 ]; }
+social_text_len() { [ "$(sdiag text_len)" = "$1" ]; }
+text_events_gt() { settle; [ "$(det_field text_events)" -gt "$1" ] 2>/dev/null; }
 a11y_preserved() { # todos os serviços que o usuário tinha continuam na lista
   n=":$(a11y_get enabled_accessibility_services):"
   for i in $(tr ':' ' ' < "$WORK/a11y.enabled_accessibility_services"); do
@@ -523,25 +627,27 @@ a11y_preserved() { # todos os serviços que o usuário tinha continuam na lista
   echo yes
 }
 
-reg4() {
+det_setup() {
   if [ ! -f "$HERE/lab-social.apk" ]; then
-    result C03-ENABLE SKIP 0 "fixture social" "lab-social.apk ausente" "artefato antigo"; return
+    result C03-ENABLE SKIP 0 "fixture social" "lab-social.apk ausente" "artefato antigo"; return 1
   fi
   baseline; lab_uninstall "$LAB_S"
-  r=$(lab_install 0 "$HERE/lab-social.apk"); installed 0 "$LAB_S" || { result C03-ENABLE FAIL 0 "fixture social instalada" "$r"; return; }
+  r=$(lab_install 0 "$HERE/lab-social.apk"); installed 0 "$LAB_S" || { result C03-ENABLE FAIL 0 "fixture social instalada" "$r"; return 1; }
   a11y_enable
   lat=$(wait_for 30 det_connected) && st=PASS || st=FAIL
   result C03-ENABLE "$st" "$lat" "serviço de acessibilidade conectado; demais serviços preservados" "connected=$(det_field connected) enabled=$(det_field enabled) list_preserved=$(a11y_preserved)"
-  [ "$st" = PASS ] || { a11y_restore; return; }
+  [ "$st" = PASS ] || { a11y_restore; return 1; }
 
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
   lat=$(wait_for 20 test_profiles_ge 1) && st=PASS || st=FAIL
   result C02-01 "$st" "$lat" "perfil de teste cadastrado" "test_profiles=$(det_field test_profiles) profiles=$(det_field profiles)"
   plain=$(cat "/data/user_de/0/$APP/files/relapseguard-state.json" "$STATUS" 2>/dev/null | grep -c "$TEST_PROFILE")
   result C02-PRIV "$([ "$plain" = 0 ] && echo PASS || echo FAIL)" 0 "nome em claro ausente do estado e do status" "ocorrencias=$plain"
+}
 
+det_header() {
   tt=$(det_field test_triggers); sg=$(det_field signals)
-  social_open --es profile rg_lab_other; sleep 4; reconcile; sleep 1
+  social_open --es profile rg_lab_other; sleep 4; settle
   # O caso só vale se o detector de fato avaliou a tela (signals aumentou) e não disparou.
   ok=PASS; [ "$(det_field signals)" -gt "${sg:-0}" ] 2>/dev/null || ok=FAIL
   [ "$(det_field test_triggers)" = "$tt" ] || ok=FAIL; s_suspended && ok=FAIL; lab_session && ok=FAIL
@@ -557,15 +663,46 @@ reg4() {
     wait_for 60 not s_suspended >/dev/null || st=FAIL
     result C04-RESTORE "$st" "$lat" "fixture social restaurada no fim do teste de 2 min" "suspended=$(s_suspended && echo yes || echo no) flow=$(flow)"
   fi
+}
 
-  tt=$(det_field test_triggers)
-  social_open --ez search true; sleep 2
+# C04-SEARCH com diagnóstico em camadas. Classes: precondicao/harness -> INCONCLUSIVE (o detector
+# não foi exercitado); reconhecimento/enforcement -> FAIL.
+det_search() {
+  if lab_session; then wait_expiry >/dev/null; fi
+  s_suspended && wait_for 60 not s_suspended >/dev/null
+  settle; tt=$(det_field test_triggers); te=$(det_field text_events); ss=$(det_field search_signals)
+  rm -f "/data/user/0/$LAB_S/files/diag"
+  social_open --ez search true
+  d="fg"; if ! wait_for 10 social_fg >/dev/null; then
+    result C04-SEARCH INCONCLUSIVE 0 "fixture em primeiro plano" "classe=precondicao top=$(top_activity) diag_fg=$(sdiag foreground)" "fixture não abriu"; return
+  fi
+  d="$d focus"; if ! wait_for 10 social_focus >/dev/null; then
+    result C04-SEARCH INCONCLUSIVE 0 "campo de busca com foco" "classe=harness top=$(top_activity) focus=$(sdiag focus)" "foco não obtido"; return
+  fi
   t0=$(now_ms)
   input text "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  n=$(printf '%s' "$TEST_PROFILE" | wc -c | tr -d ' ')
+  if ! wait_for 10 social_text_len "$n" >/dev/null; then
+    result C04-SEARCH INCONCLUSIVE 0 "texto sintético inserido" "classe=harness text_len=$(sdiag text_len) esperado=$n top=$(top_activity)" "input text não chegou ao campo"; return
+  fi
+  d="$d text"
   lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
-  result C04-SEARCH "$st" "$(($(now_ms) - t0))" "busca pelo perfil cadastrado dispara"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) last=$(det_field last_decision) wait_ms=$lat"
+  total=$(($(now_ms) - t0))
+  settle
+  te2=$(det_field text_events); ss2=$(det_field search_signals); tt2=$(det_field test_triggers)
+  cls=ok
+  if [ "$st" != PASS ]; then
+    if [ "${te2:-0}" -le "${te:-0}" ] 2>/dev/null; then cls=reconhecimento_sem_evento
+    elif [ "${ss2:-0}" -le "${ss:-0}" ] 2>/dev/null; then cls=reconhecimento_sem_candidato
+    elif [ "${tt2:-0}" -le "${tt:-0}" ] 2>/dev/null; then cls=reconhecimento_sem_gatilho
+    else cls=enforcement; fi
+  fi
+  result C04-SEARCH "$st" "$total" "busca pelo perfil cadastrado dispara" \
+    "classe=$cls etapas=$d text_events=$te->$te2 search_signals=$ss->$ss2 test_triggers=$tt->$tt2 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat top=$(top_activity)"
   if [ "$st" = PASS ]; then wait_expiry >/dev/null; wait_for 60 not s_suspended >/dev/null; fi
+}
 
+det_teardown() {
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
   wait_for 20 test_profiles_zero >/dev/null
   a11y_restore
@@ -576,13 +713,16 @@ reg4() {
   lab_uninstall "$LAB_S"
 }
 
+reg4() { det_setup || return; det_header; det_search; det_teardown; }
+reg4s() { det_setup || return; det_search; det_teardown; } # regressão: só a busca
+
 # ---------- modo observe (opcional, interativo): detector na versão real do Instagram ----------
 # O usuário escolhe, na hora, uma conta pública de marca/instituição (não uma pessoa, nunca um
 # perfil que cadastrou como real) como perfil de TESTE. Perfil de teste em app real só é contado
 # (detector.observed); nunca volta à tela inicial, suspende ou inicia sessão. O nome não entra no
 # relatório nem em log, e o app guarda só o resumo, removido ao fim.
 OBS_PROFILE=""
-ask() { echo "$1"; echo "Pressione Enter quando terminar."; read -r _; reconcile; sleep 2; }
+ask() { echo "$1"; echo "Pressione Enter quando terminar."; read -r _; settle; }
 observe() {
   IG=com.instagram.android
   installed 0 "$IG" || { result C03-REAL SKIP 0 "Instagram instalado no usuário 0" "ausente" "pré-condição"; return; }
@@ -644,7 +784,8 @@ play() {
 # Casos esperados por modo: os não alcançados aparecem explicitamente.
 expected() {
   case "$MODE" in
-    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
+    regress) echo "B07-CTRL-DOWNGRADE B07-CTRL-CERT B07-LAT-cold B07-CONV B07-DOWNGRADE B07-CERT B07-CERT-D B07-LAT-warm C03-ENABLE C02-01 C02-PRIV C04-SEARCH C03-RESTORE B1-06" ;;
+    lote1) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-NOACTION" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
@@ -676,7 +817,7 @@ report() {
 cleanup() {
   if lab_session; then log "sessão de teste ativa; aguardando expiração"; wait_expiry >/dev/null; fi
   real_session && { log "sessão real ativa: limpeza adiada"; return 1; }
-  lab_uninstall "$LAB_T"; lab_uninstall "$LAB_C"; lab_uninstall "$LAB_S"; rm -f "$WORK/i.apk" "$WORK/s.apk"
+  lab_uninstall "$LAB_T"; lab_uninstall "$LAB_C"; lab_uninstall "$LAB_S"; rm -f "$WORK/i.apk" "$WORK/s.apk" "$WORK/t.apk"
   a11y_restore; rm -f "$WORK"/a11y.*
   am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
   reconcile; sleep 2
@@ -690,8 +831,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|play|detector|observe) MODE=$mode ;;
-    *) echo "uso: $0 [regress|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe) MODE=$mode ;;
+    *) echo "uso: $0 [regress|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -705,7 +846,8 @@ main() {
     observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
-    regress) stages="reg1 reg3 reg4" ;;
+    regress) stages="reg5 reg4s reg3" ;;
+    lote1) stages="reg1 reg3 reg4" ;;
     detector) stages="reg4" ;;
     *) stages="stage1 stage2 stage3 stage4 reg2" ;;
   esac

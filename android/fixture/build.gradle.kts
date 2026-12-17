@@ -24,6 +24,11 @@ android {
         // o RelapseGuard deve tratá-lo como app real (suspender, nunca desinstalar).
         // Rede social sintética para o detector (C03): cabeçalho com usuário vindo do intent e campo de busca.
         create("social") { dimension = "role"; applicationIdSuffix = ".social" }
+        // B07: mesmo package ID do alvo com versionCode longo maior que o do placeholder (versionCodeMajor=1):
+        // a única barreira restante é o certificado. Controle positivo: instala sobre o alvo (mesma chave).
+        create("highver") { dimension = "role"; applicationIdSuffix = ".target"; versionName = "lab-highver" }
+        // B07: controle positivo do downgrade privilegiado (pm install -d) num app depurável da própria suíte.
+        create("controlv2") { dimension = "role"; applicationIdSuffix = ".control"; versionCode = 2; versionName = "lab-2" }
         create("impostor") { dimension = "role"; applicationIdSuffix = ".target"; versionName = "relapseguard-placeholder" }
     }
     compileOptions {

@@ -18,9 +18,24 @@ object EventStats {
     @Volatile var lastEventToReconcileMs: Long = -1
         private set
 
+    @Volatile private var lastEventAt: Long = 0
+    @Volatile private var debounceFiredAt: Long = 0
+
     fun received(action: String?) {
         counts.merge(action?.substringAfterLast('.') ?: "null", 1, Int::plus)
-        if (firstPendingAt == 0L) firstPendingAt = SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
+        if (firstPendingAt == 0L) firstPendingAt = now
+        lastEventAt = now
+    }
+
+    fun debounceFired() {
+        debounceFiredAt = SystemClock.elapsedRealtime()
+    }
+
+    /** (primeiro evento pendente, último evento, disparo do debounce) em elapsedRealtime; null se não há rajada pendente. */
+    fun timeline(): Triple<Long?, Long?, Long?> {
+        val f = firstPendingAt
+        return if (f == 0L) Triple(null, null, null) else Triple(f, lastEventAt.takeIf { it != 0L }, debounceFiredAt.takeIf { it >= f })
     }
 
     /** Chamado ao fim de uma reconciliação disparada pelo watchdog. */

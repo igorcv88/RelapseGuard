@@ -36,7 +36,7 @@ class ContextMonitor : AccessibilityService() {
         DetectorStats.events.incrementAndGet()
         val pkg = event.packageName?.toString() ?: return
         val kind = when (event.eventType) {
-            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> ContextKind.SEARCH
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> ContextKind.SEARCH.also { DetectorStats.textEvents.incrementAndGet() }
             else -> ContextKind.HEADER
         }
         val t0 = SystemClock.elapsedRealtime()
@@ -58,6 +58,7 @@ class ContextMonitor : AccessibilityService() {
         val candidates = CandidateExtractor.fromLabels(labels)
         if (candidates.isEmpty()) return
         DetectorStats.signals.incrementAndGet()
+        if (kind == ContextKind.SEARCH) DetectorStats.searchSignals.incrementAndGet()
         val decision = Enforcer.get(this).evaluateRisk(ContextSignal(pkg, kind, candidates, windowKey, SystemClock.elapsedRealtime()))
         DetectorStats.lastDecisionLatencyMs.set(SystemClock.elapsedRealtime() - t0)
         when (decision) {

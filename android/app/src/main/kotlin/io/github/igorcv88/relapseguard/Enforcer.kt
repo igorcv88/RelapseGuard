@@ -85,6 +85,7 @@ class Enforcer private constructor(private val app: Context) {
 
     /** Cópia do registro para leitura na thread do detector; atualizada a cada gravação. */
     @Volatile private var profiles: ProfileRegistry = ProfileRegistry()
+    private var currentTiming: ReconcileTiming? = null
     private val risk = RiskEngine(
         monitored = catalog.enforceablePackages(setOf(Category.INSTAGRAM)) + ContextMonitor.LAB_SOCIAL,
         labPackages = setOf(ContextMonitor.LAB_SOCIAL),
@@ -192,9 +193,14 @@ class Enforcer private constructor(private val app: Context) {
         sessions.filter { it.appPackageName in blocked && it.sessionId !in abandonedSessions }.forEach { abandon(it.sessionId) }
     }
 
-    fun reconcileAsync(reason: String, done: (() -> Unit)? = null) = worker.execute {
+    fun reconcileAsync(reason: String, done: (() -> Unit)? = null) {
+        val queuedAt = SystemClock.elapsedRealtime()
+        worker.execute { reconcileNow(reason, queuedAt, done) }
+    }
+
+    private fun reconcileNow(reason: String, queuedAt: Long, done: (() -> Unit)?) {
         try {
-            reconcile(reason)
+            reconcile(reason, queuedAt)
         } finally {
             done?.invoke()
         }
@@ -287,8 +293,10 @@ class Enforcer private constructor(private val app: Context) {
     }
 
     @Suppress("LongMethod", "CyclomaticComplexMethod")
-    private fun reconcile(reason: String) {
+    private fun reconcile(reason: String, queuedAt: Long = SystemClock.elapsedRealtime()) {
         val t0 = SystemClock.elapsedRealtime()
+        val timing = ReconcileTiming(reason, queuedAt)
+        currentTiming = timing
         val now = clock.now()
         var s = repo.load()
         val eng = engine(s)
@@ -299,6 +307,7 @@ class Enforcer private constructor(private val app: Context) {
         s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, profiles = s.profiles.promote(now), testTargets = s.testTargets.filterKeys { it in live }, testDomains = s.testDomains.filterKeys { it in live })
         repo.save(s)
         profiles = s.profiles
+        timing.mark("state")
         val flow = eng.status(s.engine, now, s.policy)
         val testPkg = s.testTargets.values.firstOrNull()
 
@@ -318,6 +327,7 @@ class Enforcer private constructor(private val app: Context) {
             return
         }
 
+        timing.mark("inventory")
         // Placeholders desejados: só IDs verificados do catálogo (nunca candidatos) e o pacote de teste.
         val wantedPh = catalog.enforceablePackages(flow.blocked).filter { NeverSuspend.allows(it, app.packageName) }.toSet() +
             listOfNotNull(testPkg)
@@ -327,6 +337,7 @@ class Enforcer private constructor(private val app: Context) {
         sweepInstallSessions(wantedPh)
         val obs = observeOrNull(candidates + s.ledger.tracked, wantedPh + s.placeholders + (installedAnywhere intersect wantedPh))
             ?: return failObserve(s, flow, testPkg, now.wallMs, t0, reason)
+        timing.mark("observe")
         val ourCert = runCatching { placeholders.ourCertSha256() }.getOrNull()
         val identity = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.associateWith { pkg ->
             PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert)
@@ -337,6 +348,7 @@ class Enforcer private constructor(private val app: Context) {
         // Placeholder nunca é alvo de suspensão; inconclusivos não geram ação nem resolvem o ledger.
         val unclear = obs.inconclusive + phUnclear
         val desired = candidates.filter { it.packageName !in phInstalled && it.packageName !in unclear }.toSet()
+        timing.mark("identity")
         val seen = obs.suspended.keys
         var ledger = s.ledger.resolve(obs.suspended.filterValues { it }.keys, seen)
         val plan = ReconcilePlanner.plan(desired, obs.suspended.filterValues { it }.keys, ledger, app.packageName)
@@ -354,6 +366,7 @@ class Enforcer private constructor(private val app: Context) {
         }
         s = s.copy(ledger = ledger)
         repo.save(s)
+        timing.mark("suspend")
 
         // B2: placeholder para alvos verificados que não estão instalados de verdade em nenhum perfil.
         val realInstalled = installedAnywhere - phInstalled
@@ -364,11 +377,17 @@ class Enforcer private constructor(private val app: Context) {
         if (phPlan.toInstall.isNotEmpty() || toRemove.isNotEmpty()) {
             s = s.copy(placeholders = phPlan.ledgerWithIntent)
             repo.save(s) // intenção persistida antes da ação
+            timing.flag("ph_install_count", phPlan.toInstall.size)
             phPlan.toInstall.forEach { pkg ->
-                val ok = runCatching { root.installPlaceholder(placeholders.build(pkg), pkg) }.getOrDefault(false)
+                timing.flag("ph_apk_reused", placeholders.isBuilt(pkg))
+                val apk = runCatching { placeholders.build(pkg) }.getOrNull()
+                timing.mark("ph_build_sign")
+                val ok = apk != null && runCatching { root.installPlaceholder(apk, pkg) }.getOrDefault(false)
+                timing.mark("ph_install")
                 if (!ok) Log.w(TAG, "placeholder install failed")
             }
             toRemove.forEach { pkg -> runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) } }
+            timing.mark("ph_remove")
             val again = observeOrNull(emptySet(), phPlan.toInstall + toRemove)
             if (again != null) {
                 val nowPh = again.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.filter { pkg ->
@@ -380,12 +399,15 @@ class Enforcer private constructor(private val app: Context) {
             }
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
             repo.save(s)
+            timing.mark("ph_verify_ledger")
         } else if (s.placeholders != PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh)) {
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
             repo.save(s)
         }
 
+        timing.mark("placeholder")
         val web = reconcileWeb(flow, s)
+        timing.mark("web")
 
         val targets = (desired + plan.refused).associateWith { t ->
             when {
@@ -490,8 +512,15 @@ class Enforcer private constructor(private val app: Context) {
     @Suppress("LongParameterList")
     private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
         val latency = SystemClock.elapsedRealtime() - t0
-        if (reason == "watchdog") EventStats.reconciled()
         _snapshot.value = snap.copy(lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive)
+        currentTiming?.let { t ->
+            t.mark("finish")
+            val j = t.finish()
+            ReconcileTiming.last = j
+            if (j.getJSONObject("flags").has("ph_install_count")) ReconcileTiming.lastPlaceholder = j
+        }
+        currentTiming = null
+        if (reason == "watchdog") EventStats.reconciled()
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
         Scheduler.schedule(app, flow, pendingWork)
         WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty())

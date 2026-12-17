@@ -8,6 +8,10 @@ object DetectorStats {
     @Volatile var connectedAtElapsed: Long = 0
     @Volatile var lastDecision: String = "none"
     val events = AtomicInteger()
+
+    /** Eventos TYPE_VIEW_TEXT_CHANGED recebidos de pacotes monitorados (prova de recepção da busca). */
+    val textEvents = AtomicInteger()
+    val searchSignals = AtomicInteger()
     val signals = AtomicInteger()
     val triggers = AtomicInteger()
     val testTriggers = AtomicInteger()

@@ -20,6 +20,8 @@ import java.security.cert.X509Certificate
 class PlaceholderFactory(private val context: Context) {
     private val template: ByteArray by lazy { context.assets.open("placeholder-template.apk").use { it.readBytes() } }
 
+    fun isBuilt(packageName: String) = File(File(context.filesDir, "placeholders"), "ph-$packageName.apk").let { it.isFile && it.length() > 0 }
+
     fun build(packageName: String): File {
         require(PackageTarget.PACKAGE.matches(packageName))
         val dir = File(context.filesDir, "placeholders").apply { mkdirs() }

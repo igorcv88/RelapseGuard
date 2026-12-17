@@ -98,9 +98,21 @@ jobs:
           cp android/fixture/build/outputs/apk/control/debug/fixture-control-debug.apk dist/lab-control.apk
           cp android/fixture/build/outputs/apk/impostor/debug/fixture-impostor-debug.apk dist/lab-impostor.apk
           cp android/fixture/build/outputs/apk/social/debug/fixture-social-debug.apk dist/lab-social.apk
+          cp android/fixture/build/outputs/apk/highver/debug/fixture-highver-debug.apk dist/lab-highver.apk
+          cp android/fixture/build/outputs/apk/controlv2/debug/fixture-controlv2-debug.apk dist/lab-controlv2.apk
+          # H05: identidade do build para o preflight do harness (versão, hash, commit, protocolo).
+          apk=$(ls dist/RelapseGuard-*.apk)
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts | head -1)"
+            echo "version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)"
+            echo "apk_sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
+            echo "harness_protocol=$(sed -n 's/^HARNESS_PROTOCOL=//p' device/android/rg-harness.sh)"
+          } > dist/build-info.txt
+          cat dist/build-info.txt
           cp device/android/rg-harness.sh dist/
           cp docs/physical-testing.md dist/ROTEIRO.md
-          (cd dist && sha256sum lab-target.apk lab-control.apk lab-impostor.apk lab-social.apk rg-harness.sh > harness.sha256)
+          (cd dist && sha256sum lab-*.apk rg-harness.sh build-info.txt > harness.sha256)
           ls -l dist
       - uses: actions/upload-artifact@v4
         if: github.repository == 'igorcv88/RelapseGuard'
