@@ -17,7 +17,7 @@ Só domínios com evidência `official` no catálogo. Sem interceptação TLS, s
 1. Baixe o artefato `RelapseGuard-windows-<commit>` do CI; confira `build-info.txt`.
 2. Copie `rg-agent.exe`, `extension\`, `rg-harness.ps1` e `build-info.txt` para `C:\Program Files\RelapseGuard\`.
 3. PowerShell como administrador: `& 'C:\Program Files\RelapseGuard\rg-agent.exe' install ckpgmbhpahagleknalflpgjoongcbkel`.
-4. Chrome → `chrome://extensions` → modo do desenvolvedor → *Carregar sem compactação* → `C:\Program Files\RelapseGuard\extension`.
+4. Chrome → `chrome://extensions` → modo do desenvolvedor → *Carregar sem compactação* → selecione `C:\Program Files\RelapseGuard\extension` e clique em **Selecionar pasta** (no Windows, o seletor de pastas oculta arquivos internos e a pasta parece vazia ao entrar nela; os arquivos `manifest.json`, `background.js` e popup estão lá). Em atualizações futuras do agente, não apague `extension\` antes de validar que o novo artefato contém `manifest.json`, `background.js` e `popup.html`.
 5. Opcional, coordenador: no add-on, acrescente o `device_id` mostrado por `rg-agent status`; depois
    `rg-agent sync-config <host> <porta> true <usuário>` e informe senha do broker e chave (duas linhas na entrada padrão).
 6. Perfis: `rg-agent profile-add <nome>` (o nome vira resumo; a lista mostra só inicial e tamanho).

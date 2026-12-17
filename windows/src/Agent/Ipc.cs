@@ -17,7 +17,7 @@ public static class Ipc
 {
     public const string PipeName = "relapseguard-agent";
     private const int MaxRequest = 4096;
-    private static readonly HashSet<string> AdminOnly = ["test", "profile_add", "profile_remove", "policy", "sync_config", "uninstall"];
+    private static readonly HashSet<string> AdminOnly = ["test", "profile_add", "profile_add_test", "profile_remove", "policy", "sync_config", "uninstall"];
 
     public static async Task ServeAsync(AgentHost host, CancellationToken ct)
     {
@@ -102,10 +102,20 @@ public static class Ipc
                 case "context":
                     host.LastExtensionContactMs = c.WallMs;
                     var h = S("handle");
-                    if (h == null || !host.Matches(h)) return new() { ["ok"] = true, ["trigger"] = false };
-                    var started = e.StartLocal(s, c, "risk_trigger", "known_profile");
-                    s.Count("trigger_known_profile");
-                    res = new() { ["ok"] = true, ["trigger"] = true, ["started"] = started };
+                    var matched = h == null ? null : host.MatchProfile(h);
+                    if (matched == null) return new() { ["ok"] = true, ["trigger"] = false };
+                    if (matched.IsTest)
+                    {
+                        var testStarted = e.StartTest(s, c, "example.net", 2);
+                        s.Count("trigger_test_profile");
+                        res = new() { ["ok"] = true, ["trigger"] = true, ["test"] = true, ["started"] = testStarted };
+                    }
+                    else
+                    {
+                        var started = e.StartLocal(s, c, "risk_trigger", "known_profile");
+                        s.Count("trigger_known_profile");
+                        res = new() { ["ok"] = true, ["trigger"] = true, ["started"] = started };
+                    }
                     break;
                 case "trigger":
                     res = new() { ["ok"] = true, ["started"] = e.StartLocal(s, c, "voluntary", "voluntary") };
@@ -115,12 +125,25 @@ public static class Ipc
                     res = new() { ["ok"] = e.StartTest(s, c, S("domain") ?? "", mins) };
                     break;
                 case "profile_add":
-                    res = new() { ["ok"] = true, ["result"] = host.AddProfile(S("handle") ?? "") };
+                    res = new() { ["ok"] = true, ["result"] = host.AddProfile(S("handle") ?? "", false) };
+                    break;
+                case "profile_add_test":
+                    var addTestRes = host.AddProfile(S("handle") ?? "", true);
+                    var testId = addTestRes == "added" ? s.Profiles.LastOrDefault(x => x.IsTest)?.Id : null;
+                    res = new() { ["ok"] = addTestRes == "added", ["result"] = addTestRes, ["id"] = testId };
                     break;
                 case "profile_remove":
                     var p = s.Profiles.FirstOrDefault(x => x.Id == S("id"));
-                    if (p != null && p.RemovalAnchor == null) p.RemovalAnchor = Anchor.Start(c, Limits.GraceMs);
-                    res = new() { ["ok"] = p != null, ["result"] = "scheduled after 48 h" };
+                    if (p != null && p.IsTest)
+                    {
+                        s.Profiles.Remove(p);
+                        res = new() { ["ok"] = true, ["result"] = "removed (test)" };
+                    }
+                    else
+                    {
+                        if (p != null && p.RemovalAnchor == null) p.RemovalAnchor = Anchor.Start(c, Limits.GraceMs);
+                        res = new() { ["ok"] = p != null, ["result"] = "scheduled after 48 h" };
+                    }
                     break;
                 case "policy":
                     var hours = o.TryGetProperty("session_hours", out var sh) && sh.TryGetInt32(out var hv) ? hv : 6;

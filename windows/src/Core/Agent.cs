@@ -48,6 +48,7 @@ public sealed class ProfileDto
     public string Digest { get; set; } = "";
     public string Label { get; set; } = "";
     public Anchor? RemovalAnchor { get; set; }
+    public bool IsTest { get; set; }
 }
 
 /// <summary>Estado persistido do agente Windows. Sem handles em claro, mensagens ou URLs.</summary>
