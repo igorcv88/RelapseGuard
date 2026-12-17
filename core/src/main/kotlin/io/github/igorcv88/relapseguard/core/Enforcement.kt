@@ -90,7 +90,7 @@ object ReconcilePlanner {
 
 enum class Capability { EXECUTION, DOWNLOAD, INSTALL, WEB, LAN }
 
-enum class CoverageStatus { APPLIED, PENDING, FAILED, OFFLINE, DEGRADED, NOT_SUPPORTED, NO_TARGETS }
+enum class CoverageStatus { IDLE, APPLIED, PENDING, FAILED, OFFLINE, DEGRADED, NOT_SUPPORTED, NO_TARGETS }
 
 /** Resultado de prevenção de instalação. Só o veto antes do commit conta como APPLIED. */
 enum class InstallOutcome { DOWNLOAD_PREVENTED, INSTALL_DENIED, POST_INSTALL_SUSPENDED, NOT_OBSERVED }

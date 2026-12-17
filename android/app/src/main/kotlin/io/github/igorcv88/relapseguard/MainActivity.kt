@@ -214,11 +214,14 @@ class MainActivity : ComponentActivity() {
         var raw by remember { mutableStateOf("") }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Detector de perfis (Instagram)", style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (snap.detectorEnabled) "Detector ativo · gatilhos ${DetectorStats.triggers.get()} · última decisão ${DetectorStats.lastDecision}"
-                else "Detector desativado: perfis cadastrados não disparam a proteção",
-                style = MaterialTheme.typography.bodySmall,
-            )
+            val detState = when {
+                !snap.detectorEnabled -> "Detector desativado: perfis cadastrados não disparam a proteção"
+                DetectorStats.connectedAtElapsed > 0 ->
+                    "Detector ativo e conectado · gatilhos ${DetectorStats.triggers.get()} · " +
+                        "desconexões ${DetectorStats.disconnects.get()} · última decisão ${DetectorStats.lastDecision}"
+                else -> "Detector habilitado, aguardando conexão do serviço de acessibilidade"
+            }
+            Text(detState, style = MaterialTheme.typography.bodySmall)
             if (!snap.detectorEnabled) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { enforcer.enableDetectorAsync() }) { Text("Ativar (root)") }
@@ -359,6 +362,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun coverage(s: CoverageStatus?) = when (s) {
+        CoverageStatus.IDLE -> "inativo (sem sessão)"
         CoverageStatus.APPLIED -> "aplicado"
         CoverageStatus.PENDING, null -> "pendente"
         CoverageStatus.FAILED -> "falhou"

@@ -1060,7 +1060,7 @@ observe() {
   pf instagram_version "$(vname "$IG")"
 
   o=$(det_field observed); ig0=$(det_field ig_events); sg=$(det_field signals)
-  ask "1/4 Abra o Instagram e role o feed por uns 15 s, sem abrir perfis nem buscar."
+  ask "1/5 Abra o Instagram e role o feed por uns 15 s, sem abrir perfis nem buscar."
   o1=$(det_field observed); ig1=$(det_field ig_events)
   st=PASS
   [ -n "$o" ] && [ "$o1" = "$o" ] || st=FAIL
@@ -1069,21 +1069,34 @@ observe() {
     "ig_events=$ig0->$ig1 signals=$sg->$(det_field signals) observed=$o->$o1" "" "$(det_metrics)"
 
   o=$(det_field observed); os0=$(det_field observed_search); te0=$(det_field text_events)
-  ask "2/4 Toque em Buscar e digite o usuário escolhido. Não abra o perfil."
+  ask "2/5 Toque em Buscar e digite o usuário escolhido. Não abra o perfil."
   o1=$(det_field observed); os1=$(det_field observed_search); te1=$(det_field text_events)
   st=FAIL; [ "$os1" -gt "$os0" ] 2>/dev/null && st=PASS
   result C03-REAL-SEARCH "$st" 0 "busca no Instagram real reconhecida (observed_search)" \
     "observed_search=$os0->$os1 observed=$o->$o1 text_events=$te0->$te1 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)" "" "$(det_metrics)"
 
   o=$(det_field observed); oh0=$(det_field observed_header)
-  ask "3/4 Abra o perfil escolhido e aguarde 3 s."
+  ask "3/5 Abra o perfil escolhido e aguarde 3 s."
   o1=$(det_field observed); oh1=$(det_field observed_header)
   st=FAIL; [ "$oh1" -gt "$oh0" ] 2>/dev/null && st=PASS
   result C03-REAL-HEADER "$st" 0 "cabeçalho do perfil no Instagram real reconhecido (observed_header)" \
     "observed_header=$oh0->$oh1 observed=$o->$o1 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms)" "" "$(det_metrics)"
 
+  cs0=$(det_field compose_signals); oc0=$(det_field observed_compose); oh0=$(det_field observed_header)
+  ask "4/5 Se o perfil tiver botão Mensagem, toque em Mensagem e toque no campo de texto (NÃO digite nem envie nada) e aguarde 2 s. Se não tiver, apenas pressione Enter."
+  cs1=$(det_field compose_signals); oc1=$(det_field observed_compose); oh1=$(det_field observed_header)
+  if ! [ "$cs1" -gt "$cs0" ] 2>/dev/null; then
+    result C05-REAL-COMPOSE SKIP 0 "compositor de DM focado no Instagram real (C05)" \
+      "compose_signals=$cs0->$cs1 observed_compose=$oc0->$oc1" "conta sem DM aberta ou compositor não focado" "$(det_metrics)"
+  else
+    st=FAIL
+    if [ "$oc1" -gt "$oc0" ] 2>/dev/null || [ "$oh1" -gt "$oh0" ] 2>/dev/null; then st=PASS; fi
+    result C05-REAL-COMPOSE "$st" 0 "compositor de DM reavalia cabeçalho sem ler corpo da mensagem (C05)" \
+      "compose_signals=$cs0->$cs1 observed_compose=$oc0->$oc1 observed_header=$oh0->$oh1 last=$(det_field last_decision)" "" "$(det_metrics)"
+  fi
+
   inv0=$(det_field context_invalidations)
-  ask "4/4 Volte ao feed inicial do Instagram e aguarde 2 s."
+  ask "5/5 Volte ao feed inicial do Instagram e aguarde 2 s."
   inv1=$(det_field context_invalidations)
   st=FAIL; [ "$inv1" -gt "$inv0" ] 2>/dev/null && st=PASS
   result C03-REAL-INVALIDATE "$st" 0 "mudança de contexto invalida veredito anterior (C06)" \
@@ -1137,8 +1150,8 @@ expected() {
     search) echo "C04-SEARCH-OPEN-1 C04-SEARCH-OPEN-2 C03-ENABLE C02-01 C02-PRIV C04-SEARCH C03-RESTORE" ;;
     lote1) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
-    observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
-    igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
+    observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
+    igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1194,10 +1207,12 @@ main() {
   if [ "$MODE" = play ]; then play; cleanup; report; return; fi
   if [ "$MODE" = observe ]; then
     real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
     observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   if [ "$MODE" = igdiag ]; then
     real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
     b13_lifecycle; observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in

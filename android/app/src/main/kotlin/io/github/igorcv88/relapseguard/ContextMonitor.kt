@@ -61,15 +61,25 @@ class ContextMonitor : AccessibilityService() {
             return ContextKind.HEADER to emptyList()
         }
         val src = event.source
-        val viewId = src?.viewIdResourceName?.lowercase().orEmpty()
-        val isComposer = ("composer" in viewId || "message" in viewId) && "search" !in viewId
-        if (isComposer) return ContextKind.COMPOSE to emptyList()
+        if (isComposerNode(src)) return ContextKind.COMPOSE to emptyList()
         if (type == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
             DetectorStats.textEvents.incrementAndGet()
             val texts = extractEventTexts(event, src)
             return ContextKind.SEARCH to texts
         }
         return ContextKind.HEADER to emptyList()
+    }
+
+    private fun isComposerNode(src: AccessibilityNodeInfo?): Boolean {
+        if (src == null || src.isPassword) return false
+        val viewId = src.viewIdResourceName?.lowercase().orEmpty()
+        if ("search" in viewId) return false
+        if ("composer" in viewId || "message" in viewId) return true
+        if (!src.isEditable) return false
+        val root = rootInActiveWindow ?: return false
+        val win = Rect().also(root::getBoundsInScreen)
+        val r = Rect().also(src::getBoundsInScreen)
+        return win.height() > 0 && r.top >= win.top + win.height() / 2
     }
 
     private fun extractEventTexts(event: AccessibilityEvent, src: AccessibilityNodeInfo?): List<String> {
