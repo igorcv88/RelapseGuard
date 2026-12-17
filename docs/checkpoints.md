@@ -196,7 +196,7 @@ O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lid
 - Alvos do catálogo entram somente quando instalados com o package ID exato (observação local). Candidatos não instalados não geram ação, e download e instalação continuam fora do escopo.
 - Sem hora confiável após reboot, o tempo desligado não conta: a sessão pode durar mais, nunca menos, e nunca é infinita. Isso resolve a pendência de relógio + reboot da etapa B0, sem depender do HA.
 - Watchdog: eventos só do usuário 0. O usuário 150 é coberto pelo alarme de 15 min.
-- Root suspende como "root": desinstalar o app não desfaz as suspensões (ver `docs/recovery.md`).
+- Root suspende como "root": desinstalar o app não desfaz as suspensões (procedimento de recuperação local, fora do repositório público).
 
 **Testes.** `:core:test` (JVM) e Detekt passando, `:app:assembleDebug` compilado. O lint do Android só roda na CI, porque o Maven limitou as requisições nesta máquina.
 

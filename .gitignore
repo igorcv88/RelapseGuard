@@ -45,3 +45,6 @@ __pycache__/
 # .NET (agente Windows)
 windows/**/bin/
 windows/**/obj/
+
+# Recuperação administrativa com comandos root: mantida só localmente, nunca no repositório público.
+docs/recovery.md
