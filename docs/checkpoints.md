@@ -1,5 +1,20 @@
 # Checkpoints
 
+## Android C02–C07 + B13 — 17/12/2026 · detector determinístico no Instagram real (`454.0.0.0.55`)
+
+**Commits (`dev/m3-validation`):** `df9a202` (run `50119710187`), `775c84c` (run `50123053268`). CI verde nos 3 jobs.
+
+**Feito.**
+- `ContextMonitor` + `context_monitor.xml`: `typeViewFocused`, `flagReportViewIds`, captura síncrona de `event.text`/`event.source` em `TYPE_VIEW_TEXT_CHANGED` (sem armazenar texto), `ContextKind.COMPOSE` (C05: reavalia cabeçalho ao focar compositor sem ler corpo de mensagem), exclusão de listas de conteúdo (`RecyclerView`/`ListView`/`GridView`/`HorizontalScrollView`, preservando `ViewPager`) na faixa superior `1/6` de `headerLabels`, `RiskEngine.invalidatePackage` (C06) e `onDestroy()` reportando desconexão imediatamente (B13).
+- Harness protocolo 7 (`igdiag` + `observe` expandido): automação de `B13-A11Y-DROP`, `B13-KILL` (fixture sintética de 2 min) e `B13-ESSENTIAL`, mais métricas estruturais sanitizadas no Instagram real.
+- `docs/BACKLOG.md` reorganizado: HA/AdGuard/MQTT (`D02–D08`, `E06`) e IA (`F01–F06`) suspensos temporariamente com código/CI preservados.
+
+**Evidência física (aparelho de referência, Android 17 / SDK 37, Instagram `454.0.0.0.55`, `build_match=yes`):**
+- **B13 (`df9a202`, `igdiag`):** 3 PASS / 0 FAIL (`B13-A11Y-DROP` `connected=false disconnects=0->1`; `B13-KILL` 12 860 ms `pid=15877->17542` suspensão preservada; `B13-ESSENTIAL` `suspended=none`).
+- **Instagram real (`775c84c`, `observe`):** 5 PASS / 0 FAIL (`C03-REAL-FEED` 216 eventos e 0 falsos positivos; `C03-REAL-SEARCH` `observed_search 0->3`, 190 ms, `observed_header=0`; `C03-REAL-HEADER` `observed_header 0->1`, 220 ms, `ig_nodes_limit_hit=0`; `C03-REAL-INVALIDATE` `context_invalidations 3->4`, 176 ms; `C03-REAL-NOACTION` `flow=READY`, `suspended=no`, `triggers=0`).
+
+**Não validado:** DM/compositor real (`COMPOSE`/C05), outros teclados, B04 (usuário 150 em execução), B09–B12, e frentes suspensas (HAOS/AdGuard/MQTT/A07 físico/IA).
+
 ## M3 / Windows — 17/12/2026 · validação física Windows 11 Home (E02, E03, E07)
 
 **Commits (`dev/m3-validation`):** `829e6a9` (incorporado da `ccr-10617433-93kfgu`), `44d6116`, `6918ff6`, `5d04e24`, `091fb06`. CI verde nos 3 jobs (run `50103347140`).
