@@ -109,10 +109,10 @@ object StateCodec {
         datingAlwaysBlocked = j.getBoolean("dating_always_blocked"),
     )
 
-    private fun anchor(a: Anchor) = JSONObject().put("boot_id", a.bootId).put("elapsed_ms", a.elapsedMs).put("remaining_ms", a.remainingMs)
+    internal fun anchor(a: Anchor) = JSONObject().put("boot_id", a.bootId).put("elapsed_ms", a.elapsedMs).put("remaining_ms", a.remainingMs)
         .put("trusted_wall_ms", a.trustedWallMs ?: JSONObject.NULL).put("trusted_remaining_ms", a.trustedRemainingMs ?: JSONObject.NULL)
 
-    private fun anchor(j: JSONObject) = Anchor(
+    internal fun anchor(j: JSONObject) = Anchor(
         j.getString("boot_id"), j.getLong("elapsed_ms"), j.getLong("remaining_ms"),
         if (j.isNull("trusted_wall_ms")) null else j.getLong("trusted_wall_ms"),
         if (j.isNull("trusted_remaining_ms")) null else j.getLong("trusted_remaining_ms"),

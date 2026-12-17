@@ -182,6 +182,18 @@ class RootGateway(private val ownPackage: String) {
         return true
     }
 
+    /** A07: remove só o serviço do detector, preservando os demais serviços de acessibilidade. */
+    fun disableAccessibilityService(component: String): Boolean {
+        val cur = run("settings get secure enabled_accessibility_services").trim()
+        val list = if (cur.isEmpty() || cur == "null") emptyList() else cur.split(':').filter { it.isNotEmpty() }
+        if (list.any { !COMPONENT.matches(it) }) return false
+        val rest = list.filterNot { it.equals(component, true) }
+        if (rest.size != list.size) {
+            run(if (rest.isEmpty()) "settings delete secure enabled_accessibility_services" else "settings put secure enabled_accessibility_services '${rest.joinToString(":")}'")
+        }
+        return true
+    }
+
     /** Permissão de desenvolvimento que deixa o watchdog receber eventos de pacotes de todos os perfis. */
     fun grantCrossUserEvents() {
         run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")

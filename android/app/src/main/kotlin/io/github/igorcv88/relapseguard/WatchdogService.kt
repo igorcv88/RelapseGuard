@@ -143,6 +143,7 @@ class WatchdogService : Service() {
         when {
             mode == MODE_SESSION && test != null -> b.setContentTitle("RelapseGuard · teste").setContentText("App de teste restrito")
             mode == MODE_SESSION -> b.setContentTitle("RelapseGuard · proteção ativa").setContentText("Serviços bloqueados até o fim da sessão")
+            mode == MODE_SYNC -> b.setContentTitle("RelapseGuard · coordenado").setContentText("Aguardando gatilhos de outros dispositivos")
             else -> b.setContentTitle("RelapseGuard · bloqueio permanente").setContentText("Restrições da política mantidas")
         }
         if (mode == MODE_SESSION) {
@@ -160,6 +161,7 @@ class WatchdogService : Service() {
         private const val EXTRA_MODE = "mode"
         private const val MODE_SESSION = "session"
         private const val MODE_PERMANENT = "permanent"
+        private const val MODE_SYNC = "sync"
         private const val USER_ALL = -1
         private const val INTERACT_ACROSS_USERS = "android.permission.INTERACT_ACROSS_USERS"
 
@@ -169,11 +171,12 @@ class WatchdogService : Service() {
 
         fun crossUser(context: Context) = context.checkSelfPermission(INTERACT_ACROSS_USERS) == PackageManager.PERMISSION_GRANTED
 
-        fun sync(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean) {
+        fun sync(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean, coordinator: Boolean = false) {
             val intent = Intent(context, WatchdogService::class.java)
             val mode = when {
                 flow is FlowStatus.Locked -> MODE_SESSION
                 flow.blocked.isNotEmpty() || placeholders -> MODE_PERMANENT
+                coordinator -> MODE_SYNC
                 else -> null
             }
             if (mode == null) {

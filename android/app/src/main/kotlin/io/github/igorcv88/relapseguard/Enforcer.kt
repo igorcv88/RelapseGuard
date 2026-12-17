@@ -31,6 +31,10 @@ import io.github.igorcv88.relapseguard.core.RiskEngine
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
+import io.github.igorcv88.relapseguard.core.GrantResult
+import io.github.igorcv88.relapseguard.core.Inbound
+import io.github.igorcv88.relapseguard.core.RecoveryVerifier
+import io.github.igorcv88.relapseguard.core.SyncCore
 import io.github.igorcv88.relapseguard.core.WebRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +67,12 @@ data class Snapshot(
     val profiles: List<KnownProfile> = emptyList(),
     val profileRemovals: Map<String, Long> = emptyMap(),
     val detectorEnabled: Boolean = false,
+    /** D05/A07: sincronização e custódia (sem dados pessoais). */
+    val deviceId: String = "",
+    val syncConfigured: Boolean = false,
+    val custodianPinned: Boolean = false,
+    val custodianChangeRemainingMs: Long? = null,
+    val pendingRecovery: List<Pair<String, String>> = emptyList(),
 )
 
 /**
@@ -72,6 +82,7 @@ data class Snapshot(
 class Enforcer private constructor(private val app: Context) {
     private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "rg-enforcer") }
     private val repo = StateRepository(app)
+    private val syncStore = SyncStore(app)
     private val clock = DeviceClock(app)
     private val root = RootGateway(app.packageName)
     private val placeholders = PlaceholderFactory(app)
@@ -114,6 +125,7 @@ class Enforcer private constructor(private val app: Context) {
         }
         reconcile("detector")
         DetectorStats.lastTriggerToEnforceMs.set(SystemClock.elapsedRealtime() - eventElapsed)
+        flushSync()
         runCatching { StatusFile.write(app, _snapshot.value, "detector", repo.load().ledger.owned.size) }
     }
 
@@ -161,6 +173,123 @@ class Enforcer private constructor(private val app: Context) {
     }
 
     private fun engine(s: PersistedState) = SessionEngine(s.deviceId, { UUID.randomUUID().toString() })
+
+    // ---------------- D05: sincronização com o coordenador ----------------
+
+    private fun syncCore(s: PersistedState) = SyncCore(s.deviceId, SyncKey.mac())
+
+    /**
+     * Configura o transporte. Recusado durante sessão ou restrição ativa: desligar a propagação
+     * não é forma de encerrar proteção (modelo de ameaça). A chave é importada no AndroidKeyStore.
+     */
+    fun configureSyncAsync(cfg: SyncConfig?, keyHex: String?) = worker.execute {
+        val s = repo.load()
+        val flow = engine(s).status(engine(s).tick(s.engine, clock.now()), clock.now(), s.policy)
+        val msg = when {
+            flow is FlowStatus.Locked || flow.blocked.isNotEmpty() -> "Alteração da sincronização só fora de sessão ou restrição"
+            cfg == null -> {
+                SyncClient.get(app).stop(); syncStore.saveConfig(null); SyncKey.delete(); "Sincronização removida"
+            }
+            !SyncConfig.valid(cfg.host, cfg.port) -> "Endereço ou porta inválidos"
+            keyHex != null && keyHex.isNotBlank() && !SyncKey.import(keyHex) -> "Chave inválida (64 dígitos hexadecimais)"
+            !SyncKey.present() -> "Informe a chave do dispositivo"
+            else -> {
+                SyncClient.get(app).stop(); syncStore.saveConfig(cfg); "Sincronização configurada"
+            }
+        }
+        publish(message = msg)
+        reconcile("sync-config")
+    }
+
+    fun flushSyncAsync() = worker.execute { flushSync() }
+
+    private fun flushSync() {
+        if (syncStore.config() == null) return
+        val s = repo.load()
+        val client = SyncClient.get(app)
+        val (sync, out) = syncCore(s).outgoing(s.engine, syncStore.state(), System.currentTimeMillis())
+        if (out.isEmpty()) return
+        syncStore.save(sync)
+        out.forEach { client.publishUp(s.deviceId, it) }
+    }
+
+    /** Mensagem do coordenador: estado (só acrescenta sessões), recibo ou concessão do custodiante. */
+    fun onSyncMessageAsync(raw: String) = worker.execute {
+        if (syncStore.config() == null) return@execute
+        val s = repo.load()
+        val core = syncCore(s)
+        val now = clock.now()
+        val (opened, inb) = core.open(syncStore.state(), raw, System.currentTimeMillis())
+        when (inb) {
+            is Inbound.Invalid -> syncStore.save(opened)
+            is Inbound.State -> {
+                val (es, sync) = core.applyState(s.engine, opened, inb, engine(s), now, s.policy)
+                repo.save(s.copy(engine = es))
+                syncStore.save(sync)
+                reconcile("remote")
+                val cov = _snapshot.value.coverage.byCapability.entries.associate { it.key.name.lowercase() to it.value.name.lowercase() }
+                val (sync2, ack) = core.ack(syncStore.state(), inb.seq, cov, System.currentTimeMillis())
+                syncStore.save(sync2)
+                SyncClient.get(app).publishUp(s.deviceId, ack)
+            }
+            is Inbound.Receipt -> {
+                val (es, sync) = core.applyReceipt(s.engine, opened, inb, engine(s))
+                repo.save(s.copy(engine = es))
+                syncStore.save(sync)
+            }
+            is Inbound.Grant -> {
+                val (sync, res) = core.applyGrant(opened, inb.grant, System.currentTimeMillis())
+                syncStore.save(sync)
+                when (res) {
+                    is GrantResult.Refused -> publish(message = "Liberação recusada: ${res.reason}")
+                    is GrantResult.Apply -> applyRecovery(res.action)
+                }
+                reconcile("recovery")
+            }
+        }
+    }
+
+    /** A07: pede ao custodiante uma ação de recuperação; nada muda até a concessão verificada aqui. */
+    fun requestRecoveryAsync(action: String) = worker.execute {
+        val s = repo.load()
+        val msg = when {
+            action !in RecoveryVerifier.ACTIONS -> "Ação desconhecida"
+            syncStore.config() == null -> "Sem coordenador configurado; use a carência de 48 h"
+            syncStore.state().custodian == null -> "Nenhuma pessoa de confiança fixada; use a carência de 48 h"
+            else -> {
+                val r = syncCore(s).requestRecovery(syncStore.state(), action, "req-" + UUID.randomUUID(), System.currentTimeMillis())
+                if (r == null) {
+                    "Pedido inválido"
+                } else {
+                    syncStore.save(r.first)
+                    if (SyncClient.get(app).publishUp(s.deviceId, r.second)) "Pedido enviado à pessoa de confiança" else "Sem conexão: pedido não enviado"
+                }
+            }
+        }
+        publish(message = msg)
+        reconcile("recovery-request")
+    }
+
+    private fun applyRecovery(action: String) {
+        val s = repo.load()
+        val endAll = s.copy(
+            engine = s.engine.copy(sessions = emptyList(), outbox = emptyList()), // seenEvents mantidos: estado remoto não reativa
+            testTargets = emptyMap(), testDomains = emptyMap(),
+        )
+        val noPermanent = { p: PersistedState -> p.copy(policy = p.policy.copy(version = p.policy.version + 1, datingAlwaysBlocked = false), pendingPolicy = null) }
+        val (next, msg) = when (action) {
+            "end_sessions" -> endAll to "Sessões encerradas pela pessoa de confiança"
+            "cancel_permanent" -> noPermanent(s) to "Bloqueio permanente cancelado pela pessoa de confiança"
+            "reduce_policy_now" -> (s.pendingPolicy?.let { s.copy(policy = it.policy, pendingPolicy = null) } ?: s) to "Política reduzida sem carência"
+            "disable_detector" -> s.also { runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) } } to "Detector desativado"
+            "uninstall_agent" -> noPermanent(endAll) to "Desinstalação liberada: restrições removidas; o app pode ser desinstalado"
+            "change_custodian" -> s to "Troca de pessoa de confiança autorizada"
+            else -> s to ""
+        }
+        repo.save(next)
+        profiles = next.profiles
+        publish(message = msg)
+    }
 
     /**
      * B2 download: sessão do PackageInstaller criada (por loja ou instalador) para um pacote
@@ -213,6 +342,7 @@ class Enforcer private constructor(private val app: Context) {
             s.copy(engine = es) to if (r is StartResult.Started) "Proteção iniciada" else "Já existe uma sessão ativa; o prazo não muda"
         }
         reconcile("manual")
+        flushSync()
     }
 
     /** Execução de teste: um app não essencial, fora do catálogo, por poucos minutos. */
@@ -512,7 +642,14 @@ class Enforcer private constructor(private val app: Context) {
     @Suppress("LongParameterList")
     private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
         val latency = SystemClock.elapsedRealtime() - t0
-        _snapshot.value = snap.copy(lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive)
+        val sync = syncStore.state()
+        val configured = syncStore.config() != null
+        _snapshot.value = snap.copy(
+            lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive,
+            deviceId = s.deviceId, syncConfigured = configured, custodianPinned = sync.custodian != null,
+            custodianChangeRemainingMs = sync.candidateAnchor?.let { io.github.igorcv88.relapseguard.core.Countdown.remaining(it, clock.now()) },
+            pendingRecovery = sync.pendingRequests.values.map { it.requestId to it.action },
+        )
         currentTiming?.let { t ->
             t.mark("finish")
             val j = t.finish()
@@ -523,7 +660,8 @@ class Enforcer private constructor(private val app: Context) {
         if (reason == "watchdog") EventStats.reconciled()
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
         Scheduler.schedule(app, flow, pendingWork)
-        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty())
+        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured)
+        if (configured) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
     }
 
     /**

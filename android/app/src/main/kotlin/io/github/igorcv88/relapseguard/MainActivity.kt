@@ -94,6 +94,7 @@ class MainActivity : ComponentActivity() {
             CoverageCard(snap)
             PolicyCard(snap, enforcer, onRequestPermanent = { confirmPermanent = true })
             DetectorCard(snap, enforcer)
+            CoordinatorCard(snap, enforcer)
             if (snap.flow !is FlowStatus.Locked) TestCard(enforcer)
             SystemCard(snap, enforcer)
         }
@@ -239,6 +240,64 @@ class MainActivity : ComponentActivity() {
                         TextButton(onClick = { enforcer.requestProfileRemovalAsync(p.id) }) { Text("Remover (48 h)") }
                     }
                 }
+            }
+        }
+    }
+
+    /** D05/A07: coordenador (MQTT) e pedidos de recuperação à pessoa de confiança. Sem dados pessoais. */
+    @Composable
+    private fun CoordinatorCard(snap: Snapshot, enforcer: Enforcer) = Card {
+        var host by remember { mutableStateOf("") }
+        var port by remember { mutableStateOf("8883") }
+        var tls by remember { mutableStateOf(true) }
+        var user by remember { mutableStateOf("") }
+        var pass by remember { mutableStateOf("") }
+        var key by remember { mutableStateOf("") }
+        val client = SyncClient.get(this@MainActivity)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Coordenador e pessoa de confiança", style = MaterialTheme.typography.titleMedium)
+            Text("ID deste aparelho (cadastrar no add-on): ${snap.deviceId}", style = MaterialTheme.typography.bodySmall)
+            if (snap.syncConfigured) {
+                Text(
+                    "Conexão: ${if (client.connected) "conectado" else "desconectado ${client.lastError}"} · " +
+                        "pessoa de confiança ${if (snap.custodianPinned) "fixada" else "não definida"}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                snap.custodianChangeRemainingMs?.let {
+                    Text("Troca de pessoa de confiança proposta pelo coordenador: efetiva em ${duration(it)} sem autorização da atual.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (!snap.syncConfigured) {
+                OutlinedTextField(value = host, onValueChange = { host = it.trim() }, label = { Text("Broker MQTT (host)") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = port, onValueChange = { port = it.filter(Char::isDigit).take(5) }, label = { Text("Porta") },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    Text("TLS", Modifier.padding(horizontal = 8.dp))
+                    Switch(checked = tls, onCheckedChange = { tls = it })
+                }
+                OutlinedTextField(value = user, onValueChange = { user = it.trim() }, label = { Text("Usuário do broker") }, singleLine = true)
+                OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Senha do broker") }, singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                OutlinedTextField(value = key, onValueChange = { key = it.trim() }, label = { Text("Chave do dispositivo (hex)") }, singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                OutlinedButton(enabled = host.isNotBlank() && port.isNotBlank() && key.length == 64, onClick = {
+                    enforcer.configureSyncAsync(SyncConfig(host, port.toInt(), tls, user, pass), key)
+                    pass = ""; key = ""
+                }) { Text("Salvar") }
+            } else {
+                Text("Liberações antecipadas exigem a pessoa de confiança (passkey). Sem ela, valem os prazos e a carência de 48 h.",
+                    style = MaterialTheme.typography.bodySmall)
+                listOf(
+                    "end_sessions" to "Encerrar sessão", "cancel_permanent" to "Cancelar bloqueio permanente",
+                    "reduce_policy_now" to "Reduzir política agora", "disable_detector" to "Desativar detector",
+                    "uninstall_agent" to "Liberar desinstalação", "change_custodian" to "Trocar pessoa de confiança",
+                ).forEach { (action, label) ->
+                    TextButton(enabled = snap.custodianPinned && snap.pendingRecovery.none { it.second == action },
+                        onClick = { enforcer.requestRecoveryAsync(action) }) { Text("Pedir: $label") }
+                }
+                snap.pendingRecovery.forEach { (_, action) -> Text("Aguardando a pessoa de confiança: $action", style = MaterialTheme.typography.bodySmall) }
+                TextButton(onClick = { enforcer.configureSyncAsync(null, null) }) { Text("Remover configuração (só fora de sessão)") }
             }
         }
     }

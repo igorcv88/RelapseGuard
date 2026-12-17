@@ -229,9 +229,9 @@ class Registry:
     # ---------- estado ----------
     def active(self, now: int) -> list[dict]:
         rows = self.db.execute(
-            "SELECT session_id, origin, risk_code, scope, started_ms, expires_ms FROM sessions WHERE expires_ms>? ORDER BY session_id",
+            "SELECT session_id, origin, risk_code, scope, started_ms, expires_ms, event_id FROM sessions WHERE expires_ms>? ORDER BY session_id",
             (now,)).fetchall()
-        return [{"session_id": r[0], "origin": r[1], "risk_code": r[2], "scope": r[3].split(","),
+        return [{"session_id": r[0], "event_id": r[6], "origin": r[1], "risk_code": r[2], "scope": r[3].split(","),
                  "started_at": iso(r[4]), "expires_at": iso(r[5])} for r in rows]
 
     def expire(self, now: int) -> bool:

@@ -18,6 +18,8 @@ tasks.test {
     systemProperty("relapseguard.envelopeCases", rootProject.file("protocol/fixtures/v1/envelope-cases.json").absolutePath)
     inputs.file(rootProject.file("protocol/fixtures/v1/envelope-cases.json"))
     systemProperty("relapseguard.recoveryCases", rootProject.file("protocol/fixtures/v1/recovery-cases.json").absolutePath)
+    systemProperty("relapseguard.syncCases", rootProject.file("protocol/fixtures/v1/sync-cases.json").absolutePath)
+    inputs.file(rootProject.file("protocol/fixtures/v1/sync-cases.json"))
     inputs.file(rootProject.file("protocol/fixtures/v1/recovery-cases.json"))
     systemProperty("relapseguard.protocolCases", rootProject.file("protocol/fixtures/v1/cases.json").absolutePath)
     inputs.file(rootProject.file("protocol/fixtures/v1/cases.json"))

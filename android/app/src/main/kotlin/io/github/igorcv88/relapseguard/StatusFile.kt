@@ -84,6 +84,14 @@ object StatusFile {
                     .put("last_decision_latency_ms", DetectorStats.lastDecisionLatencyMs.get())
                     .put("last_trigger_to_enforce_ms", DetectorStats.lastTriggerToEnforceMs.get()),
             )
+            .put(
+                "sync",
+                SyncClient.get(context).let { c ->
+                    JSONObject().put("configured", s.syncConfigured).put("connected", c.connected).put("last_error", c.lastError)
+                        .put("custodian_pinned", s.custodianPinned).put("pending_recovery", s.pendingRecovery.size)
+                        .put("counters", JSONObject(SyncStore(context).state().counters))
+                },
+            )
             .put("timing", ReconcileTiming.last ?: JSONObject.NULL)
             .put("timing_placeholder", ReconcileTiming.lastPlaceholder ?: JSONObject.NULL)
             .put(
