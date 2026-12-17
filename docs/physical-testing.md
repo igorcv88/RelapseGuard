@@ -31,7 +31,19 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Rodada atual (protocolo 7): diagnóstico agrupado `igdiag` (B13 + Instagram real)
+## Rodada atual (protocolo 7): pendências funcionais M1 (`m1pend`: B04 usuário 150 + B09 commit de sessão)
+
+1. Antes de executar, **abra e desbloqueie a Pasta Segura** (usuário 150) uma vez para deixá-la em execução (`user_150: running`).
+2. No Termux, execute (~4 min, sem toque, sem sessão real):
+   ```sh
+   su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh m1pend"
+   ```
+   Valida:
+   - `B1-06-u0` / `B1-06-u150` / `B1-06-restore` (B04): suspensão, reversão por evento/reconciliação e restauração no usuário 0 e no usuário 150.
+   - `B09-SESSION-COMMIT` / `B09-SESSION-RESTORE` (B09): commit de sessão `PackageInstaller` **sem `--pkg`** (usando `lab-highver.apk`) recusado pelo placeholder, com placeholder intacto e removido após expiração.
+3. Envie `/sdcard/Download/RelapseGuard_Physical_Validation.json`.
+
+## Rodada anterior (protocolo 7, aprovada): diagnóstico agrupado `igdiag` (B13 + Instagram real)
 
 Executa em uma única rodada, fora de sessão real e sem disparar restrições reais no Instagram:
 1. **Automatizado (sem toque, ~3 min):** `B13-A11Y-DROP` (queda de acessibilidade detectada no `status.json`), `B13-KILL` (`kill -9` durante teste sintético de 2 min na fixture `lab.target`, preservando suspensão e recuperando o processo) e `B13-ESSENTIAL` (serviços essenciais preservados).

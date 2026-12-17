@@ -520,7 +520,13 @@ class Enforcer private constructor(private val app: Context) {
                 timing.mark("ph_install")
                 if (!ok) Log.w(TAG, "placeholder install failed")
             }
-            toRemove.forEach { pkg -> runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) } }
+            // B08: reconfirma identidade (marcador + certificado) no ponto exato da remoção.
+            toRemove.forEach { pkg ->
+                val okToRemove = PlaceholderIdentityCheck.classify(
+                    true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert,
+                ) == PlaceholderIdentity.OURS
+                if (okToRemove) runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) }
+            }
             timing.mark("ph_remove")
             val again = observeOrNull(emptySet(), phPlan.toInstall + toRemove)
             if (again != null) {

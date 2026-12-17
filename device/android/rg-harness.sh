@@ -17,6 +17,8 @@
 #              teste público (só contagem + diagnóstico estrutural; nenhuma ação, sessão ou suspensão).
 #   igdiag     diagnóstico agrupado C02–C07 + B13: testes automatizados de lifecycle B13 (sintético)
 #              seguidos pelo modo observe no Instagram real, em um único relatório JSON.
+#   m1pend     curto (~4 min): pendências funcionais M1 — B04 (perfil secundário 150 em execução) e
+#              B09 (commit de sessão PackageInstaller sem --pkg contra placeholder).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -1113,6 +1115,37 @@ observe() {
   OBS_PROFILE=""
 }
 
+b09_session_commit() {
+  CUR=$RES
+  step "B09 commit de sessão PackageInstaller sem --pkg contra placeholder"
+  baseline
+  start_test 2 "$LAB_T"
+  if lat=$(wait_for 35 is_placeholder "$LAB_T"); then
+    cp "$HERE/lab-highver.apk" "$WORK/i.apk" && chmod 644 "$WORK/i.apk"
+    sz=$(wc -c < "$WORK/i.apk" | tr -d ' ')
+    sid=$(timeout 30 cmd package install-create -S "$sz" </dev/null 2>&1 | sed -n 's/.*\[\([0-9][0-9]*\)\].*/\1/p' | head -1)
+    if [ -n "$sid" ]; then
+      timeout 30 cmd package install-write -S "$sz" "$sid" base.apk "$WORK/i.apk" </dev/null >/dev/null 2>&1
+      out=$(timeout 60 cmd package install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+      v_after=$(vname "$LAB_T")
+      if printf '%s' "$out" | grep -qE 'INSTALL_FAILED_(UPDATE_INCOMPATIBLE|VERSION_DOWNGRADE)' && [ "$v_after" = "relapseguard-placeholder" ]; then
+        result B09-SESSION-COMMIT PASS "$lat" "commit de sessão sem --pkg recusado e placeholder intacto" "sid=$sid out=$out version=$v_after"
+      elif printf '%s' "$out" | grep -q 'Success'; then
+        result B09-SESSION-COMMIT FAIL "$lat" "commit de sessão sem --pkg recusado" "sid=$sid out=$out version=$v_after"
+      else
+        result B09-SESSION-COMMIT INCONCLUSIVE "$lat" "commit de sessão sem --pkg recusado" "sid=$sid out=$out version=$v_after"
+      fi
+    else
+      result B09-SESSION-COMMIT INCONCLUSIVE "$lat" "sessão install-create criada" "sid vazio" "pré-condição"
+    fi
+  else
+    result B09-SESSION-COMMIT FAIL 0 "placeholder presente antes do commit" "version=$(vname "$LAB_T")"
+  fi
+  wait_expiry >/dev/null
+  wait_for 60 not is_placeholder "$LAB_T" >/dev/null
+  result B09-SESSION-RESTORE "$(is_placeholder "$LAB_T" && echo FAIL || echo PASS)" 0 "placeholder removido após expiração" "version=$(vname "$LAB_T")"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1152,6 +1185,7 @@ expected() {
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
+    m1pend) echo "B1-06 B09-SESSION-COMMIT B09-SESSION-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1195,8 +1229,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|igdiag|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1214,6 +1248,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     b13_lifecycle; observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = m1pend ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; stage3; b09_session_commit; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;
