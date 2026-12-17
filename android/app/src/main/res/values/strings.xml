@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="context_monitor_description">Detector do RelapseGuard: lê somente o cabeçalho de perfil ou conversa e o campo de busca do Instagram para reconhecer perfis que você cadastrou. Nada é gravado, enviado ou registrado; ao reconhecer um perfil, volta à tela inicial e inicia a proteção.</string>
+</resources>

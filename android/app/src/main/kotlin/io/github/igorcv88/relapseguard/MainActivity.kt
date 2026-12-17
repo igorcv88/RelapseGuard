@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
             }
             CoverageCard(snap)
             PolicyCard(snap, enforcer, onRequestPermanent = { confirmPermanent = true })
+            DetectorCard(snap, enforcer)
             if (snap.flow !is FlowStatus.Locked) TestCard(enforcer)
             SystemCard(snap, enforcer)
         }
@@ -206,6 +207,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** C02/C03/C07: perfis conhecidos (só rótulos mascarados) e estado do detector. */
+    @Composable
+    private fun DetectorCard(snap: Snapshot, enforcer: Enforcer) = Card {
+        var raw by remember { mutableStateOf("") }
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Detector de perfis (Instagram)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (snap.detectorEnabled) "Detector ativo · gatilhos ${DetectorStats.triggers.get()} · última decisão ${DetectorStats.lastDecision}"
+                else "Detector desativado: perfis cadastrados não disparam a proteção",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!snap.detectorEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { enforcer.enableDetectorAsync() }) { Text("Ativar (root)") }
+                    OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Acessibilidade") }
+                }
+            }
+            Text("Ao abrir o perfil ou a conversa de um usuário cadastrado, ou buscá-lo, o app volta à tela inicial e a proteção começa. " +
+                "O nome é guardado só como resumo criptográfico; a lista mostra apenas a inicial e o tamanho. Remover exige 48 h.",
+                style = MaterialTheme.typography.bodySmall)
+            OutlinedTextField(value = raw, onValueChange = { raw = it }, label = { Text("Usuário do Instagram") }, singleLine = true)
+            OutlinedButton(enabled = raw.isNotBlank(), onClick = { enforcer.addProfileAsync(raw); raw = "" }) { Text("Cadastrar perfil") }
+            snap.profiles.filterNot { it.test }.forEach { p ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(p.label, Modifier.weight(1f))
+                    val due = snap.profileRemovals[p.id]
+                    if (due != null) {
+                        Text("remoção ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(due))}", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        TextButton(onClick = { enforcer.requestProfileRemovalAsync(p.id) }) { Text("Remover (48 h)") }
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun TestCard(enforcer: Enforcer) = Card {
         var pkg by remember { mutableStateOf("") }
@@ -237,6 +274,18 @@ class MainActivity : ComponentActivity() {
             OutlinedButton(onClick = { enforcer.allowExactAlarmsAsync() }) { Text("Permitir expiração pontual (alarme exato via root)") }
             if (!WatchdogService.crossUser(this@MainActivity)) {
                 OutlinedButton(onClick = { enforcer.grantCrossUserEventsAsync() }) { Text("Receber eventos de todos os perfis (via root)") }
+            }
+            // A08: saúde do enforcement.
+            val alarms = getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()
+            Text(
+                "Watchdog: eventos ${EventStats.mode} · todos os perfis ${if (snap.crossUserEvents) "sim" else "não"} · " +
+                    "alarme exato ${if (alarms) "sim" else "não"} · bateria ${if (pm.isIgnoringBatteryOptimizations(packageName)) "isenta" else "otimizada"} · " +
+                    "última verificação ${snap.lastReconcileLatencyMs ?: "-"} ms",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!snap.crossUserEvents) {
+                Text("Outros perfis/usuários: suspensão aplicada por usuário; sem eventos desses perfis, a correção depende da varredura periódica.",
+                    style = MaterialTheme.typography.bodySmall)
             }
             OutlinedButton(onClick = { enforcer.reconcileAsync("ui-manual") }) { Text("Verificar agora") }
         }

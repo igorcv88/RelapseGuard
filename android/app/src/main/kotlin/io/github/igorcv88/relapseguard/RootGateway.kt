@@ -167,6 +167,21 @@ class RootGateway(private val ownPackage: String) {
         run("appops set $ownPackage SCHEDULE_EXACT_ALARM allow")
     }
 
+    /**
+     * Acrescenta o serviço do detector a `enabled_accessibility_services` sem remover os demais.
+     * Recusa listas com caracteres fora do formato de componente (evita interpretação pelo shell).
+     */
+    fun enableAccessibilityService(component: String): Boolean {
+        val cur = run("settings get secure enabled_accessibility_services").trim()
+        val list = if (cur.isEmpty() || cur == "null") emptyList() else cur.split(':').filter { it.isNotEmpty() }
+        if (list.any { !COMPONENT.matches(it) } || !COMPONENT.matches(component)) return false
+        if (list.none { it.equals(component, true) }) {
+            run("settings put secure enabled_accessibility_services '${(list + component).joinToString(":")}'")
+        }
+        run("settings put secure accessibility_enabled 1")
+        return true
+    }
+
     /** Permissão de desenvolvimento que deixa o watchdog receber eventos de pacotes de todos os perfis. */
     fun grantCrossUserEvents() {
         run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")
@@ -200,5 +215,6 @@ class RootGateway(private val ownPackage: String) {
     companion object {
         private const val TIMEOUT_S = 60L
         val FAMILIES = listOf("iptables", "ip6tables")
+        private val COMPONENT = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.\\$]+$")
     }
 }

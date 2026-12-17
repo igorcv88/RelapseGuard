@@ -7,9 +7,12 @@ import io.github.igorcv88.relapseguard.core.Capability
 import io.github.igorcv88.relapseguard.core.CatalogCodec
 import io.github.igorcv88.relapseguard.core.Category
 import io.github.igorcv88.relapseguard.core.CoverageReport
+import io.github.igorcv88.relapseguard.core.ContextSignal
 import io.github.igorcv88.relapseguard.core.CoverageStatus
+import io.github.igorcv88.relapseguard.core.Decision
 import io.github.igorcv88.relapseguard.core.EventType
 import io.github.igorcv88.relapseguard.core.FlowStatus
+import io.github.igorcv88.relapseguard.core.KnownProfile
 import io.github.igorcv88.relapseguard.core.NeverSuspend
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PersistedState
@@ -19,9 +22,12 @@ import io.github.igorcv88.relapseguard.core.PlaceholderIdentityCheck
 import io.github.igorcv88.relapseguard.core.PlaceholderPlanner
 import io.github.igorcv88.relapseguard.core.Policy
 import io.github.igorcv88.relapseguard.core.PolicyStore
+import io.github.igorcv88.relapseguard.core.ProfileChange
+import io.github.igorcv88.relapseguard.core.ProfileRegistry
 import io.github.igorcv88.relapseguard.core.ProposalResult
 import io.github.igorcv88.relapseguard.core.ReconcilePlanner
 import io.github.igorcv88.relapseguard.core.RiskCode
+import io.github.igorcv88.relapseguard.core.RiskEngine
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
@@ -53,6 +59,10 @@ data class Snapshot(
     val webRulesOk: Boolean? = null,
     val webHits: Long = 0,
     val crossUserEvents: Boolean = false,
+    /** Perfis conhecidos: só rótulos mascarados e ids técnicos. */
+    val profiles: List<KnownProfile> = emptyList(),
+    val profileRemovals: Map<String, Long> = emptyMap(),
+    val detectorEnabled: Boolean = false,
 )
 
 /**
@@ -72,6 +82,82 @@ class Enforcer private constructor(private val app: Context) {
     private val catalog: ServiceCatalog = app.assets.open("services.json").use { CatalogCodec.decode(it.reader().readText()) }
     private val _snapshot = MutableStateFlow(Snapshot(catalogPending = catalog.pendingVerification()))
     val snapshot: StateFlow<Snapshot> = _snapshot
+
+    /** Cópia do registro para leitura na thread do detector; atualizada a cada gravação. */
+    @Volatile private var profiles: ProfileRegistry = ProfileRegistry()
+    private val risk = RiskEngine(
+        monitored = catalog.enforceablePackages(setOf(Category.INSTAGRAM)) + ContextMonitor.LAB_SOCIAL,
+        labPackages = setOf(ContextMonitor.LAB_SOCIAL),
+    )
+
+    init {
+        worker.execute { profiles = repo.load().profiles }
+    }
+
+    /** C04: avaliação síncrona na thread do detector. Determinística e local (C06). */
+    @Synchronized
+    fun evaluateRisk(signal: ContextSignal): Decision = risk.evaluate(signal, profiles, ProfileKey)
+
+    /**
+     * C04: gatilho do detector. Perfil real inicia a sessão completa (RISK_TRIGGER/KNOWN_PROFILE);
+     * perfil de teste inicia somente o teste curto sobre a fixture social de laboratório.
+     */
+    fun onRiskTriggerAsync(d: Decision.Trigger, eventElapsed: Long) = worker.execute {
+        if (d.test) {
+            startTest(ContextMonitor.LAB_SOCIAL, DETECTOR_TEST_MS, null)
+        } else {
+            mutate { s, now ->
+                val (es, r) = engine(s).startLocal(s.engine, now, s.policy, catalog.version, EventType.RISK_TRIGGER, RiskCode.KNOWN_PROFILE)
+                s.copy(engine = es) to if (r is StartResult.Started) "Perfil reconhecido: proteção iniciada" else "Perfil reconhecido durante sessão ativa"
+            }
+        }
+        reconcile("detector")
+        DetectorStats.lastTriggerToEnforceMs.set(SystemClock.elapsedRealtime() - eventElapsed)
+        runCatching { StatusFile.write(app, _snapshot.value, "detector", repo.load().ledger.owned.size) }
+    }
+
+    /** C02: cadastro. O texto digitado só existe em memória até virar resumo e rótulo mascarado. */
+    fun addProfileAsync(raw: String, test: Boolean = false) = worker.execute {
+        mutate { s, now ->
+            val (reg, change) = s.profiles.add(raw, UUID.randomUUID().toString(), now, ProfileKey, test)
+            s.copy(profiles = reg) to when (change) {
+                is ProfileChange.Added -> "Perfil cadastrado (${change.profile.label})"
+                is ProfileChange.Rejected -> "Recusado: ${change.reason}"
+                else -> ""
+            }
+        }
+        reconcile("profiles")
+    }
+
+    /** Remoção de perfil real só depois da carência de 48 h; de teste, imediata. */
+    fun requestProfileRemovalAsync(id: String) = worker.execute {
+        mutate { s, now ->
+            val (reg, change) = s.profiles.requestRemoval(id, now)
+            s.copy(profiles = reg) to when (change) {
+                ProfileChange.Removed -> "Perfil removido"
+                is ProfileChange.RemovalScheduled -> "Remoção agendada para depois da carência de 48 h"
+                is ProfileChange.Rejected -> "Recusado: ${change.reason}"
+                else -> ""
+            }
+        }
+        reconcile("profiles")
+    }
+
+    fun clearTestProfilesAsync() = worker.execute {
+        mutate { s, _ -> s.copy(profiles = s.profiles.removeTestProfiles()) to "Perfis de teste removidos" }
+        reconcile("profiles")
+    }
+
+    /** Ativa o serviço de acessibilidade do detector via root, preservando os serviços já ativos. */
+    fun enableDetectorAsync() = worker.execute {
+        val msg = try {
+            if (root.enableAccessibilityService(ContextMonitor.component(app.packageName))) "Detector ativado" else "Lista de acessibilidade com formato inesperado; ative manualmente"
+        } catch (e: RootGateway.RootUnavailable) {
+            "Root indisponível: ${e.message}"
+        }
+        publish(message = msg)
+        reconcile("detector-enable")
+    }
 
     private fun engine(s: PersistedState) = SessionEngine(s.deviceId, { UUID.randomUUID().toString() })
 
@@ -125,6 +211,10 @@ class Enforcer private constructor(private val app: Context) {
 
     /** Execução de teste: um app não essencial, fora do catálogo, por poucos minutos. */
     fun startTestAsync(pkg: String, durationMs: Long, domain: String? = null) = worker.execute {
+        if (startTest(pkg, durationMs, domain)) reconcile("test")
+    }
+
+    private fun startTest(pkg: String, durationMs: Long, domain: String?): Boolean {
         val invalid = when {
             !PackageTarget.PACKAGE.matches(pkg) -> "Package ID inválido"
             !NeverSuspend.allows(pkg, app.packageName) -> "Pacote protegido: não pode ser usado no teste"
@@ -134,7 +224,7 @@ class Enforcer private constructor(private val app: Context) {
         }
         if (invalid != null) {
             publish(message = invalid)
-            return@execute
+            return false
         }
         mutate { s, now ->
             val test = Policy(version = s.policy.version, sessionDurationMs = durationMs, testPackage = pkg)
@@ -146,7 +236,7 @@ class Enforcer private constructor(private val app: Context) {
                 s to "Teste indisponível durante uma sessão ativa"
             }
         }
-        reconcile("test")
+        return true
     }
 
     fun proposePolicyAsync(new: Policy, confirmedDatingPermanent: Boolean) = worker.execute {
@@ -188,6 +278,7 @@ class Enforcer private constructor(private val app: Context) {
     private fun mutate(block: (PersistedState, io.github.igorcv88.relapseguard.core.Now) -> Pair<PersistedState, String>) {
         val (s, msg) = block(repo.load(), clock.now())
         repo.save(s)
+        profiles = s.profiles
         publish(message = msg)
     }
 
@@ -205,8 +296,9 @@ class Enforcer private constructor(private val app: Context) {
         store.promote(now)
         val engineState = eng.tick(s.engine, now)
         val live = engineState.sessions.map { it.event.sessionId }.toSet()
-        s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, testTargets = s.testTargets.filterKeys { it in live }, testDomains = s.testDomains.filterKeys { it in live })
+        s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, profiles = s.profiles.promote(now), testTargets = s.testTargets.filterKeys { it in live }, testDomains = s.testDomains.filterKeys { it in live })
         repo.save(s)
+        profiles = s.profiles
         val flow = eng.status(s.engine, now, s.policy)
         val testPkg = s.testTargets.values.firstOrNull()
 
@@ -439,10 +531,21 @@ class Enforcer private constructor(private val app: Context) {
         pendingPolicy = s.pendingPolicy?.policy,
         pendingEffectiveAtMs = s.pendingPolicy?.effectiveAtWallMs,
         lastReconcileWallMs = wall,
+        profiles = s.profiles.profiles,
+        profileRemovals = s.profiles.pendingRemovals.associate { it.profileId to it.effectiveAtWallMs },
+        detectorEnabled = detectorEnabled(),
     )
+
+    private fun detectorEnabled(): Boolean {
+        val list = android.provider.Settings.Secure.getString(app.contentResolver, android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES).orEmpty()
+        val me = ContextMonitor.component(app.packageName)
+        val short = me.replace("/${app.packageName}.", "/.")
+        return list.split(':').any { it.equals(me, true) || it.equals(short, true) }
+    }
 
     companion object {
         private const val TAG = "RelapseGuard"
+        private const val DETECTOR_TEST_MS = 2 * 60_000L
 
         @Volatile private var instance: Enforcer? = null
 

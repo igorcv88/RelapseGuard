@@ -61,6 +61,20 @@
             android:directBootAware="true"
             android:exported="false" />
 
+        <!-- C03: detector de contexto. Restrito a pacotes declarados em res/xml/context_monitor.xml. -->
+        <service
+            android:name=".ContextMonitor"
+            android:exported="false"
+            android:label="RelapseGuard detector"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/context_monitor" />
+        </service>
+
         <!-- Gatilhos do harness físico. Não exportado: só root (am broadcast -n) ou o próprio app alcançam. -->
         <receiver
             android:name=".HarnessReceiver"

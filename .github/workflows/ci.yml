@@ -80,9 +80,10 @@ jobs:
           cp android/fixture/build/outputs/apk/target/debug/fixture-target-debug.apk dist/lab-target.apk
           cp android/fixture/build/outputs/apk/control/debug/fixture-control-debug.apk dist/lab-control.apk
           cp android/fixture/build/outputs/apk/impostor/debug/fixture-impostor-debug.apk dist/lab-impostor.apk
+          cp android/fixture/build/outputs/apk/social/debug/fixture-social-debug.apk dist/lab-social.apk
           cp device/android/rg-harness.sh dist/
           cp docs/physical-testing.md dist/ROTEIRO.md
-          (cd dist && sha256sum lab-target.apk lab-control.apk lab-impostor.apk rg-harness.sh > harness.sha256)
+          (cd dist && sha256sum lab-target.apk lab-control.apk lab-impostor.apk lab-social.apk rg-harness.sh > harness.sha256)
           ls -l dist
       - uses: actions/upload-artifact@v4
         if: github.repository == 'igorcv88/RelapseGuard'

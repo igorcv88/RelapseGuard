@@ -3,14 +3,17 @@
 #
 # Uso (Termux):  su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh [regress|run|play|preflight|cleanup]"
 #   regress    (padrão) só as pendências: B2-01 com correlação de status, download por sessão
-#              (B2-02s), multipart (B2-03), eventos (B1-04), web (B3) e perfil secundário.
+#              (B2-02s), multipart (B2-03), eventos (B1-04), web (B3), perfil secundário e o
+#              detector de perfis (C02–C04) sobre a fixture social.
+#   detector   só o detector (C02–C04).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
 #   preflight  somente leitura.
 #   cleanup    remove só as fixtures da suíte, quando não há sessão de teste ativa.
 #
-# Escopo: apenas as fixtures sintéticas io.github.igorcv88.relapseguard.lab.{target,control} e os
+# Escopo: apenas as fixtures sintéticas io.github.igorcv88.relapseguard.lab.{target,control,social}, o
+# perfil de teste sintético "rg_lab_profile" (só dispara na fixture social) e os
 # domínios reservados example.org/example.net (RFC 2606). O modo play usa um app Google ausente
 # do aparelho apenas como pacote de teste; nada é baixado sem o toque do usuário.
 # Nenhum app real é instalado, removido ou suspenso. O harness não tem operação que encerre,
@@ -24,6 +27,9 @@ set -u
 APP=io.github.igorcv88.relapseguard
 LAB_T=io.github.igorcv88.relapseguard.lab.target
 LAB_C=io.github.igorcv88.relapseguard.lab.control
+LAB_S=io.github.igorcv88.relapseguard.lab.social
+DET=$APP/$APP.ContextMonitor
+TEST_PROFILE=rg_lab_profile
 LAB_ACT=io.github.igorcv88.relapseguard.lab.LabActivity
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=/data/local/tmp/rg-harness
@@ -36,6 +42,8 @@ CONTROL_DOMAIN=example.com
 MODE=regress
 ACT_TEST=$APP.harness.START_TEST
 ACT_REC=$APP.harness.RECONCILE
+ACT_ADD_PROFILE=$APP.harness.ADD_TEST_PROFILE
+ACT_CLEAR_PROFILES=$APP.harness.CLEAR_TEST_PROFILES
 
 log() { echo "[rg $(awk '{printf "%d", $1}' /proc/uptime)s] $*" >&2; }
 step() { STEP=$((STEP + 1)); log "($STEP) $*"; }
@@ -106,8 +114,10 @@ https_probe() {
 resolve_ip() { "$CURL" -s -o /dev/null --max-time 8 -w '%{remote_ip}' "https://$1/" </dev/null; }
 flow() { jget flow; }
 test_pkg() { jget test_package; }
-lab_session() { [ "$(flow)" = LOCKED ] && [ "$(test_pkg)" = "$LAB_T" ]; }
-real_session() { [ "$(flow)" = LOCKED ] && [ "$(test_pkg)" != "$LAB_T" ]; }
+# Sessão de teste (qualquer pacote de teste) vs. sessão real (sem pacote de teste).
+lab_session() { [ "$(flow)" = LOCKED ] && [ -n "$(test_pkg)" ] && [ "$(test_pkg)" != null ]; }
+real_session() { [ "$(flow)" = LOCKED ] && { [ -z "$(test_pkg)" ] || [ "$(test_pkg)" = null ]; }; }
+det_field() { compact | grep -o '"detector":{[^}]*}' | grep -o "\"$1\":[^,}]*" | sed 's/^"[^"]*"://; s/"//g'; }
 ready() { [ "$(flow)" = READY ]; }
 
 lab_install() { # USER|all PKG_APK
@@ -115,7 +125,7 @@ lab_install() { # USER|all PKG_APK
   timeout 90 cmd package install --user "$1" "$WORK/i.apk" </dev/null 2>&1 | tr -d '\r' | tail -1
 }
 lab_uninstall() { # remove fixture real ou placeholder da fixture; nunca outro pacote
-  case "$1" in "$LAB_T"|"$LAB_C") timeout 60 cmd package uninstall "$1" </dev/null >/dev/null 2>&1 ;; esac
+  case "$1" in "$LAB_T"|"$LAB_C"|"$LAB_S") timeout 60 cmd package uninstall "$1" </dev/null >/dev/null 2>&1 ;; esac
 }
 open_probe() { # resultado observável da abertura: processo do alvo criado ou não
   am force-stop --user 0 "$LAB_T" </dev/null >/dev/null 2>&1
@@ -477,6 +487,90 @@ reg2() {
 # R3: perfil secundário, se estiver em execução (ex.: Pasta Segura desbloqueada antes do teste).
 reg3() { stage3; }
 
+# ---------- detector (C02–C04): perfil de teste sintético na fixture social ----------
+a11y_get() { v=$(settings get secure "$1" </dev/null 2>/dev/null); [ "$v" = null ] && v=""; printf '%s' "$v"; }
+a11y_restore() { # volta exatamente à lista do usuário salva antes da etapa
+  for k in enabled_accessibility_services accessibility_enabled; do
+    [ -f "$WORK/a11y.$k" ] || continue
+    v=$(cat "$WORK/a11y.$k")
+    if [ -z "$v" ]; then settings delete secure "$k" </dev/null >/dev/null 2>&1; else settings put secure "$k" "$v" </dev/null >/dev/null 2>&1; fi
+  done
+}
+social_open() { # [extras...]
+  am force-stop --user 0 "$LAB_S" </dev/null >/dev/null 2>&1
+  timeout 20 am start -W --user 0 -n "$LAB_S/$LAB_ACT" "$@" </dev/null >/dev/null 2>&1
+}
+top_activity() { dumpsys activity activities </dev/null 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity' | grep -o '[a-z0-9_.]*/[A-Za-z0-9_.]*' | head -1; }
+det_connected() { reconcile; sleep 1; [ "$(det_field connected)" = true ]; }
+test_profiles_ge() { [ "$(det_field test_profiles)" -ge "$1" ] 2>/dev/null; }
+s_suspended() { suspended 0 "$LAB_S"; }
+test_profiles_zero() { reconcile; sleep 1; [ "$(det_field test_profiles)" = 0 ]; }
+a11y_preserved() { # todos os serviços que o usuário tinha continuam na lista
+  n=":$(a11y_get enabled_accessibility_services):"
+  for i in $(tr ':' ' ' < "$WORK/a11y.enabled_accessibility_services"); do
+    case "$n" in *":$i:"*) ;; *) echo no; return ;; esac
+  done
+  echo yes
+}
+
+reg4() {
+  if [ ! -f "$HERE/lab-social.apk" ]; then
+    result C03-ENABLE SKIP 0 "fixture social" "lab-social.apk ausente" "artefato antigo"; return
+  fi
+  baseline; lab_uninstall "$LAB_S"
+  r=$(lab_install 0 "$HERE/lab-social.apk"); installed 0 "$LAB_S" || { result C03-ENABLE FAIL 0 "fixture social instalada" "$r"; return; }
+  for k in enabled_accessibility_services accessibility_enabled; do
+    [ -f "$WORK/a11y.$k" ] || a11y_get "$k" > "$WORK/a11y.$k"
+  done
+  cur=$(a11y_get enabled_accessibility_services)
+  case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
+  settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
+  lat=$(wait_for 30 det_connected) && st=PASS || st=FAIL
+  result C03-ENABLE $st "$lat" "serviço de acessibilidade conectado; demais serviços preservados" "connected=$(det_field connected) enabled=$(det_field enabled) list_preserved=$(a11y_preserved)"
+  [ $st = PASS ] || { a11y_restore; return; }
+
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  lat=$(wait_for 20 test_profiles_ge 1) && st=PASS || st=FAIL
+  result C02-01 $st "$lat" "perfil de teste cadastrado" "test_profiles=$(det_field test_profiles) profiles=$(det_field profiles)"
+  plain=$(cat "/data/user_de/0/$APP/files/relapseguard-state.json" "$STATUS" 2>/dev/null | grep -c "$TEST_PROFILE")
+  result C02-PRIV "$([ "$plain" = 0 ] && echo PASS || echo FAIL)" 0 "nome em claro ausente do estado e do status" "ocorrencias=$plain"
+
+  tt=$(det_field test_triggers); sg=$(det_field signals)
+  social_open --es profile rg_lab_other; sleep 4; reconcile; sleep 1
+  # O caso só vale se o detector de fato avaliou a tela (signals aumentou) e não disparou.
+  ok=PASS; [ "$(det_field signals)" -gt "${sg:-0}" ] 2>/dev/null || ok=FAIL
+  [ "$(det_field test_triggers)" = "$tt" ] || ok=FAIL; s_suspended && ok=FAIL; lab_session && ok=FAIL
+  result C04-NEG $ok 0 "tela avaliada (signals+1) e usuário não cadastrado não dispara" "signals=$sg->$(det_field signals) test_triggers=$tt->$(det_field test_triggers) flow=$(flow) top=$(top_activity)"
+  input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1; sleep 1
+
+  t0=$(now_ms)
+  social_open --es profile "$TEST_PROFILE"
+  lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
+  result C04-HEADER $st "$(($(now_ms) - t0))" "cabeçalho com perfil cadastrado: volta ao início e suspende a fixture social"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat test_pkg=$(test_pkg)"
+  if [ $st = PASS ]; then
+    lat=$(wait_expiry) && st=PASS || st=FAIL
+    wait_for 60 not s_suspended >/dev/null || st=FAIL
+    result C04-RESTORE $st "$lat" "fixture social restaurada no fim do teste de 2 min" "suspended=$(s_suspended && echo yes || echo no) flow=$(flow)"
+  fi
+
+  tt=$(det_field test_triggers)
+  social_open --ez search true; sleep 2
+  t0=$(now_ms)
+  input text "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
+  result C04-SEARCH $st "$(($(now_ms) - t0))" "busca pelo perfil cadastrado dispara"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) last=$(det_field last_decision) wait_ms=$lat"
+  if [ $st = PASS ]; then wait_expiry >/dev/null; wait_for 60 not s_suspended >/dev/null; fi
+
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
+  wait_for 20 test_profiles_zero >/dev/null
+  a11y_restore
+  after=$(a11y_get enabled_accessibility_services); orig=$(cat "$WORK/a11y.enabled_accessibility_services")
+  ok=PASS; [ "$after" = "$orig" ] || ok=FAIL; [ "$(det_field test_profiles)" = 0 ] || ok=FAIL
+  result C03-RESTORE $ok 0 "lista de acessibilidade original e perfis de teste removidos" "list_restored=$([ "$after" = "$orig" ] && echo yes || echo no) test_profiles=$(det_field test_profiles)"
+  rm -f "$WORK"/a11y.*
+  lab_uninstall "$LAB_S"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -507,7 +601,8 @@ play() {
 # Casos esperados por modo: os não alcançados aparecem explicitamente.
 expected() {
   case "$MODE" in
-    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06" ;;
+    regress) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
+    detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -537,7 +632,9 @@ report() {
 cleanup() {
   if lab_session; then log "sessão de teste ativa; aguardando expiração"; wait_expiry >/dev/null; fi
   real_session && { log "sessão real ativa: limpeza adiada"; return 1; }
-  lab_uninstall "$LAB_T"; lab_uninstall "$LAB_C"; rm -f "$WORK/i.apk" "$WORK/s.apk"
+  lab_uninstall "$LAB_T"; lab_uninstall "$LAB_C"; lab_uninstall "$LAB_S"; rm -f "$WORK/i.apk" "$WORK/s.apk"
+  a11y_restore; rm -f "$WORK"/a11y.*
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
   reconcile; sleep 2
   left=$(pm list packages </dev/null | grep -c "^package:$APP\.lab\.")
   printf 'cleanup\tfixtures_left=%s\n' "$left" >> "$WORK/pre.tsv"
@@ -549,8 +646,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|play) MODE=$mode ;;
-    *) echo "uso: $0 [regress|run|play|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|play|detector) MODE=$mode ;;
+    *) echo "uso: $0 [regress|run|play|detector|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -559,7 +656,11 @@ main() {
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
   prepare
   if [ "$MODE" = play ]; then play; cleanup; report; return; fi
-  if [ "$MODE" = regress ]; then stages="reg1 reg3"; else stages="stage1 stage2 stage3 stage4 reg2"; fi
+  case "$MODE" in
+    regress) stages="reg1 reg3 reg4" ;;
+    detector) stages="reg4" ;;
+    *) stages="stage1 stage2 stage3 stage4 reg2" ;;
+  esac
   for st in $stages; do
     if [ -f "$WORK/stage-$st.done" ]; then log "etapa $st já concluída"; continue; fi
     real_session && { log "sessão real detectada; interrompendo"; break; }

@@ -64,6 +64,29 @@ object StatusFile {
                     .put("rules_ok", s.webRulesOk ?: JSONObject.NULL)
                     .put("hits", s.webHits),
             )
+            .put(
+                "detector",
+                JSONObject()
+                    .put("enabled", s.detectorEnabled)
+                    .put("connected", DetectorStats.connectedAtElapsed > 0)
+                    .put("profiles", s.profiles.count { !it.test })
+                    .put("test_profiles", s.profiles.count { it.test })
+                    .put("pending_removals", s.profileRemovals.size)
+                    .put("events", DetectorStats.events.get())
+                    .put("signals", DetectorStats.signals.get())
+                    .put("triggers", DetectorStats.triggers.get())
+                    .put("test_triggers", DetectorStats.testTriggers.get())
+                    .put("duplicates", DetectorStats.duplicates.get())
+                    .put("last_decision", DetectorStats.lastDecision)
+                    .put("last_decision_latency_ms", DetectorStats.lastDecisionLatencyMs.get())
+                    .put("last_trigger_to_enforce_ms", DetectorStats.lastTriggerToEnforceMs.get()),
+            )
+            .put(
+                "health",
+                JSONObject()
+                    .put("exact_alarm", context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms())
+                    .put("battery_exempt", context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)),
+            )
         val f = AtomicFile(java.io.File(context.createDeviceProtectedStorageContext().filesDir, NAME))
         val out = f.startWrite()
         try {
