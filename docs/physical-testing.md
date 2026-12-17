@@ -1,6 +1,6 @@
-# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2)
+# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2, protocolo 5)
 
-Execução automática, sem ADB e sem reboot, com cerca de 12 min. Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
+Execução automática, sem ADB e sem reboot, com cerca de 12 min no `regress` (modos curtos: 1–6 min). Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
 ## Antes
 
@@ -20,6 +20,7 @@ Mantenha a tela desbloqueada. Não é preciso tocar em nada. Para retomar após 
 
 Outros modos:
 
+- `b07cap`, `phcost`, `searchopen`, `search`: modos curtos da rodada atual (abaixo).
 - `run`: matriz completa B1/B2 da rodada anterior.
 - `detector`: só a etapa do detector.
 - `observe`: detector no Instagram real, com 3 interações (abaixo).
@@ -30,19 +31,39 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Modo `regress` (padrão, harness protocolo 4)
+## Rodada atual (`5814c36` validado): modos curtos, harness protocolo 5
 
-Só o que ficou pendente na rodada de `a0d2241` (16 PASS / 1 FAIL / 1 SKIP). O preflight espera a atualização terminar e confere versão, hash do APK instalado contra `build-info.txt` e protocolo; se não baterem, encerra sem testar (código 3).
+Não repetir a suíte inteira. H05 aprovado; C02-01, C02-PRIV, C03-ENABLE e C03-RESTORE já passaram de novo. Pendências: a captura dos resultados B07 e a abertura da fixture de busca (C04-SEARCH). Rodar, nesta ordem e fora de sessão real:
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh searchopen"   # ~1 min, sem detector
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh b07cap"       # ~6 min, sessão de teste de 3 min só da fixture
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh phcost"       # ~3 min, sem sessão
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh search"       # só se searchopen passar
+```
+
+Cada execução sobrescreve o JSON: envie o relatório após cada modo (ou renomeie entre eles). Tela ligada e **desbloqueada** durante `searchopen`/`search`; o harness só acende a tela (`KEYCODE_WAKEUP`), nunca desbloqueia.
+
+| Modo | Casos | Critério |
+|---|---|---|
+| preflight (todos) | `pm_parser` | Autoteste do classificador de saída do PM no toybox do aparelho (`ok` ou lista de casos que falharam). Sem `ok`, nenhum caso B07 da matriz sai PASS |
+| `b07cap` | B07-CTRL-DOWNGRADE, B07-CTRL-CERT | Controles positivos com códigos explícitos: v2=`success`, sem `-d`=`rejected:INSTALL_FAILED_VERSION_DOWNGRADE`, com `-d`=`success`, versão final `lab-1`; alvo e highver=`success`, versão final `lab-highver`. Evidência fraca → INCONCLUSIVE; contrária → FAIL |
+| `b07cap` | B07-CONV, B07-DOWNGRADE, B07-CERT, B07-CERT-D | PASS só com `rejected` + código esperado + placeholder intacto + controle PASS. Placeholder trocado por versão de fixture → FAIL. `timeout`, `no_evidence`, `conflict`, código inesperado ou controle sem PASS → INCONCLUSIVE |
+| `phcost` | B07-PHCOST-* (INFO) | Medição: tempo de `cmd package install` com `--user 0` e `--user all`, para o APK da fixture e para o placeholder em cache; leitura (sem alteração) de `verifier_*`; contagem de linhas de verificação do logcat na janela (só números) |
+| `searchopen` | C04-SEARCH-OPEN-1/-2 | Fixture retomada, com foco de janela e campo de busca focado, comprovado pelo `files/diag` da própria fixture; senão INCONCLUSIVE com a classe (`am_start`, `sem_processo`, `processo_sem_diag`, `erro_inicializacao`, `criada_nao_retomada`, `retomada_e_pausada`, `sem_foco_de_janela`, `sem_foco_no_campo`) |
+| `search` | C04-SEARCH-OPEN-*, C03-ENABLE, C02-01, C02-PRIV, C04-SEARCH, C03-RESTORE | Como em `regress`; precondição agora classificada como acima |
+
+Captura (B07/C04): stdout, stderr e código de saída de cada `cmd package install` e `am start -W` ficam íntegros em `/data/local/tmp/rg-harness/ev/` e no campo estruturado `metrics` de cada resultado (sem truncamento). A classificação lê todas as linhas, usa `grep -E` (o `\|` em BRE não existe no regex do bionic) e distingue `success`, `rejected`, `timeout` (124/137/143), `conflict` e `no_evidence`. Latências (`B07-LAT-*`) trazem `timing_placeholder` completo em `metrics`.
+
+## Modo `regress` (harness protocolo 5)
+
+Mesma composição da rodada anterior, com a captura nova. Só usar se os modos curtos não bastarem.
 
 | Caso | Critério |
 |---|---|
-| B07-CTRL-DOWNGRADE | Controle positivo: `-d` permite downgrade da fixture `lab-controlv2` (mesma assinatura) — mostra que a condição privilegiada vale |
-| B07-CTRL-CERT | Controle: fixture `lab-highver` (versão acima do placeholder, outra assinatura) é recusada só por certificado |
-| B07-LAT-cold / -warm | Latência por fase da reconciliação (evento, debounce/fila, inventário, gerar/assinar ou reutilizar placeholder, instalação, identidade/ledger, publicação), com cache apagado e reaproveitado |
-| B07-CONV, B07-DOWNGRADE, B07-CERT, B07-CERT-D | Instalação convencional, com `-d`, e versão superior com/sem `-d` contra o placeholder: todas recusadas, com a causa efetiva (`INSTALL_*`) registrada |
-| C03-ENABLE, C02-01, C02-PRIV | Pré-condições do detector |
-| C04-SEARCH | Diagnóstico em camadas: precondição (fixture em primeiro plano, campo focado, texto inserido), harness, reconhecimento (`text_events`/`search_signals`) ou enforcement; contadores lidos após status consistente |
-| C03-RESTORE | Lista de acessibilidade restaurada |
+| B07-CTRL-*, B07-CONV/DOWNGRADE/CERT/CERT-D | Como em `b07cap` |
+| B07-LAT-cold / -warm | Latência por fase, com `timing_placeholder` em `metrics` |
+| C03-ENABLE, C02-01, C02-PRIV, C04-SEARCH, C03-RESTORE | Detector, com precondição classificada |
 | B1-06 | Só com o perfil secundário em execução; senão `SKIP` |
 
 O modo `lote1` repete a matriz completa da rodada anterior, se necessário.

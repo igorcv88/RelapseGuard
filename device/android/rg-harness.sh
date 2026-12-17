@@ -5,6 +5,12 @@
 #   regress    (padrão) só as pendências após o Lote 1: matriz privilegiada do placeholder (B07)
 #              com controles positivos, latência fria/morna decomposta, busca do detector com
 #              diagnóstico (C04-SEARCH) e perfil secundário (B1-06).
+#   b07cap     curto: só a captura dos resultados B07 (controles positivos + matriz; sessão de
+#              teste de 3 min só da fixture alvo). Sem latência fria/morna.
+#   phcost     curto: custo da instalação pelo PM (--user 0 vs all; fixture e placeholder em cache),
+#              sem sessão; lê sem alterar as configurações do verificador de pacotes.
+#   searchopen curto: só a abertura da fixture de busca (am start, ciclo de vida, foco), sem detector.
+#   search     searchopen + C04-SEARCH (detector com perfil sintético na fixture).
 #   lote1      a regressão do Lote 1 (B2-01, B2-02s, B2-03, B1-04, B3, detector completo).
 #   detector   só o detector (C02–C04).
 #   observe    opcional, 3 interações: detector na versão real do Instagram com um perfil de
@@ -40,6 +46,7 @@ STATUS=/data/user_de/0/$APP/files/status.json
 OUT=/sdcard/Download/RelapseGuard_Physical_Validation.json
 RES=$WORK/results.tsv
 PH_MARK=relapseguard-placeholder
+PARSER=unchecked
 TEST_DOMAIN=example.org
 CONTROL_DOMAIN=example.com
 MODE=regress
@@ -53,10 +60,24 @@ step() { STEP=$((STEP + 1)); log "($STEP) $*"; }
 STEP=0
 now_ms() { awk '{printf "%d", $1 * 1000}' /proc/uptime; }
 clean() { printf '%s' "$1" | tr -d '"\\\t' | tr '\n' ' ' | cut -c1-300; }
+# jstr: stdin -> literal JSON string, sem truncar (escapa \\, ", controles; linhas unidas por \n).
+# Só awk POSIX (one-true-awk do Android): sem gsub com barras na substituição.
+jstr() {
+  awk 'BEGIN { ORS = ""; for (i = 1; i < 32; i++) ctl[sprintf("%c", i)] = sprintf("\\u%04x", i); printf "\"" }
+    { if (NR > 1) printf "\\n"
+      n = length($0)
+      for (j = 1; j <= n; j++) {
+        c = substr($0, j, 1)
+        if (c == "\\") printf "\\\\"; else if (c == "\"") printf "\\\""; else if (c in ctl) printf "%s", ctl[c]; else printf "%s", c
+      } }
+    END { printf "\"" }'
+}
+jq1() { printf '%s' "$1" | jstr; } # valor curto -> literal JSON
 
-# result ID STATUS LATENCY_MS EXPECTED OBSERVED [REASON]
+# result ID STATUS LATENCY_MS EXPECTED OBSERVED [REASON] [METRICS]
+# METRICS: objeto JSON em uma linha (sem truncamento), copiado como campo estruturado "metrics".
 result() {
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(clean "$4")" "$(clean "$5")" "$(clean "${6:-}")" >> "$CUR"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(clean "$4")" "$(clean "$5")" "$(clean "${6:-}")" "$(printf '%s' "${7:-}" | tr -d '\t\n\r')" >> "$CUR"
   log "$1 $2 (${3}ms) $5"
   report # relatório incremental antes da próxima operação
 }
@@ -145,7 +166,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=4
+HARNESS_PROTOCOL=5
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -171,6 +192,7 @@ preflight() {
   pf uid "$(id -u)"
   pf android "$(getprop ro.build.version.release) sdk=$(getprop ro.build.version.sdk)"
   pf harness_protocol "$HARNESS_PROTOCOL"
+  PARSER=$(pm_selftest); pf pm_parser "$PARSER"
   # H05: o build testado precisa ser o do artefato. Espera a atualização em andamento terminar.
   build_check; BUILD=$?
   pf app_version "$(vname "$APP")"
@@ -519,17 +541,73 @@ reg2() {
 reg3() { stage3; }
 
 # ---------- B07: barreiras do placeholder sob instalação privilegiada (só fixtures) ----------
-cause() { printf '%s' "$1" | grep -o 'INSTALL_[A-Z_]*\|Success' | head -1; }
-pm_try() { # FLAGS APK -> linha de resultado do PM (instalação como root no usuário 0)
-  cp "$2" "$WORK/t.apk" && chmod 644 "$WORK/t.apk"
-  # shellcheck disable=SC2086
-  timeout 90 cmd package install --user 0 $1 "$WORK/t.apk" </dev/null 2>&1 | tr -d '\r' | tail -1
+# Cada tentativa guarda stdout, stderr e código de saída separados em $WORK/ev (íntegros) e é
+# classificada sem depender da última linha nem de alternância BRE (\| não existe no regex do
+# bionic usado pelo toybox):
+#   success      stdout tem a linha "Success", nenhum INSTALL_* e código 0
+#   rejected     algum INSTALL_* em stdout/stderr e nenhuma linha "Success" (código = INSTALL_*)
+#   timeout      timeout(1) encerrou o PM (124; 137/143 se morto por sinal)
+#   conflict     "Success" junto de INSTALL_*, ou "Success" com código != 0
+#   no_evidence  nada disso (saída vazia ou sem marcador)
+# Só success/rejected são evidência; o resto torna o caso INCONCLUSIVE.
+pm_classify() { # RC STDOUT STDERR -> PM_CLASS, PM_CODE
+  PM_CODE=$(cat "$2" "$3" 2>/dev/null | tr -d '\r' | grep -E -o 'INSTALL_[A-Z_]+' | sort -u | tr '\n' '+' | sed 's/+$//')
+  ok=no; tr -d '\r' < "$2" 2>/dev/null | grep -E -q '^[[:space:]]*Success[[:space:]]*$' && ok=yes
+  case "$1" in
+    124|137|143) PM_CLASS=timeout ;;
+    *) if [ "$ok" = yes ] && [ -z "$PM_CODE" ] && [ "$1" = 0 ]; then PM_CLASS=success; PM_CODE=Success
+       elif [ "$ok" = no ] && [ -n "$PM_CODE" ]; then PM_CLASS=rejected
+       elif [ "$ok" = yes ]; then PM_CLASS=conflict
+       else PM_CLASS=no_evidence; fi ;;
+  esac
 }
+# Autoteste do classificador com saídas sintéticas no próprio toybox do aparelho (preflight).
+pm_selftest() {
+  d=$WORK/selftest; mkdir -p "$d"; : > "$d/e"; bad=""
+  # shellcheck disable=SC2059 # casos sintéticos com \n e \r
+  chk() { printf "$2" > "$d/o"; pm_classify "$1" "$d/o" "$d/e"; [ "$PM_CLASS:$PM_CODE" = "$3" ] || bad="$bad $3"; }
+  chk 0 'Success\n' success:Success
+  chk 0 'Performing Streamed Install\r\nSuccess\r\n' success:Success
+  chk 1 'Failure [INSTALL_FAILED_VERSION_DOWNGRADE: Downgrade detected]\n' rejected:INSTALL_FAILED_VERSION_DOWNGRADE
+  chk 1 'Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\nextra\n' rejected:INSTALL_FAILED_UPDATE_INCOMPATIBLE
+  chk 0 '' no_evidence:
+  chk 124 '' timeout:
+  chk 0 'Success\nINSTALL_FAILED_X\n' conflict:INSTALL_FAILED_X
+  rm -rf "$d"
+  [ -z "$bad" ] && echo ok || echo "falhou:$bad"
+}
+# pm_try LABEL FLAGS APK -> PM_RC PM_MS PM_CLASS PM_CODE PM_J (instalação como root no usuário 0)
+pm_try() {
+  mkdir -p "$WORK/ev"; o=$WORK/ev/pm-$1.out; e=$WORK/ev/pm-$1.err
+  cp "$3" "$WORK/t.apk" && chmod 644 "$WORK/t.apk"
+  t=$(now_ms)
+  # shellcheck disable=SC2086
+  timeout 90 cmd package install --user 0 $2 "$WORK/t.apk" </dev/null >"$o" 2>"$e"; PM_RC=$?
+  PM_MS=$(($(now_ms) - t))
+  pm_classify "$PM_RC" "$o" "$e"
+  PM_J="{\"label\":$(jq1 "$1"),\"flags\":$(jq1 "$2"),\"rc\":$PM_RC,\"ms\":$PM_MS,\"class\":\"$PM_CLASS\",\"code\":$(jq1 "$PM_CODE"),\"stdout\":$(jstr < "$o"),\"stderr\":$(jstr < "$e")}"
+}
+pm_s() { echo "$PM_CLASS:${PM_CODE:-none}"; } # resumo curto para "observed"
+weak() { case "$1" in timeout:*|no_evidence:*|conflict:*) return 0 ;; esac; return 1; }
 ph_ours() { is_placeholder "$LAB_T" && settle && listed_ph "$LAB_T"; }
-tj() { compact | grep -o "\"$1\":{[^}]*{[^}]*}[^}]*{[^}]*}[^}]*}" | sed "s/\"$1\"://; s/\"//g" | cut -c1-400; }
+# jobj KEY: valor JSON bruto (objeto balanceado, número, null…) de KEY no status, sem truncar.
+jobj() {
+  compact | awk -v k="\"$1\":" '{
+    i = index($0, k); if (!i) { print "null"; exit }
+    s = substr($0, i + length(k))
+    if (substr(s, 1, 1) != "{") { v = s; sub(/[,}\]].*/, "", v); print (v == "" ? "null" : v); exit }
+    d = 0; q = 0; n = length(s)
+    for (j = 1; j <= n; j++) {
+      c = substr(s, j, 1)
+      if (q) { if (c == "\\") j++; else if (c == "\"") q = 0; continue }
+      if (c == "\"") q = 1; else if (c == "{") d++; else if (c == "}") { d--; if (d == 0) { print substr(s, 1, j); exit } }
+    }
+    print "null" }'
+}
+jnum() { printf '%s' "$1" | grep -E -o "\"$2\":-?[0-9]+" | head -1 | cut -d: -f2; }
 ph_cache() { rm -f "/data/user/0/$APP/files/placeholders/ph-$LAB_T.apk"; } # força geração+assinatura (só da fixture)
 
-# latência da criação do placeholder após remoção do alvo; $1 = cold|warm, $2 = minutos do teste
+# latência da criação do placeholder após remoção do alvo; $1 = cold|warm|cap, $2 = minutos do teste
 ph_latency() {
   lab_uninstall "$LAB_T"; r=$(lab_install 0 "$HERE/lab-target.apk")
   installed 0 "$LAB_T" || { result "B07-LAT-$1" INCONCLUSIVE 0 "fixture instalada" "$r" "pré-condição"; return 1; }
@@ -539,51 +617,138 @@ ph_latency() {
   timeout 60 cmd package uninstall "$LAB_T" </dev/null >/dev/null 2>&1
   pm=$(wait_for 60 is_placeholder "$LAB_T") && st=PASS || st=FAIL
   ok=$(wait_for 20 ph_settled "$t0" "$LAB_T") || st=FAIL
+  tp=$(jobj timing_placeholder)
   result "B07-LAT-$1" "$st" "$pm" "placeholder após remoção, com decomposição de latência" \
-    "pm_ms=$pm status_settled_ms=$ok timing_placeholder={$(tj timing_placeholder)}"
+    "pm_ms=$pm status_settled_ms=$ok total_ms=$(jnum "$tp" total_ms) ph_install_ms=$(jnum "$tp" ph_install)" "" \
+    "{\"pm_ms\":${pm:-null},\"status_settled_ms\":${ok:-null},\"timing_placeholder\":$tp}"
 }
 
-reg5() {
+# Controles positivos: provam que o PM e o parser produzem evidência nesta build do Android.
+# PASS só com códigos explícitos esperados; evidência fraca -> INCONCLUSIVE; contrária -> FAIL.
+b07_controls() {
   for f in lab-highver.apk lab-controlv2.apk; do
-    [ -f "$HERE/$f" ] || { result B07-CTRL-DOWNGRADE SKIP 0 "fixtures B07" "$f ausente" "artefato antigo"; return; }
+    [ -f "$HERE/$f" ] || { result B07-CTRL-DOWNGRADE SKIP 0 "fixtures B07" "$f ausente" "artefato antigo"; return 1; }
   done
-  baseline
-  # Controle positivo 1: o downgrade privilegiado (-d) funciona como root para um app depurável.
-  r1=$(pm_try "" "$HERE/lab-controlv2.apk"); r2=$(pm_try "" "$HERE/lab-control.apk"); r3=$(pm_try "-d" "$HERE/lab-control.apk")
-  st=PASS; [ "$(cause "$r1")" = Success ] && [ "$(cause "$r2")" != Success ] && [ "$(cause "$r3")" = Success ] && [ "$(vname "$LAB_C")" = lab-1 ] || st=INCONCLUSIVE
-  result B07-CTRL-DOWNGRADE "$st" 0 "controle: -d permite downgrade de app depurável; sem -d é recusado" "v2=$(cause "$r1") sem_d=$(cause "$r2") com_d=$(cause "$r3") version_after=$(vname "$LAB_C")"
+  baseline; lab_uninstall "$LAB_C"
+  # 1: o downgrade privilegiado (-d) funciona como root para um app depurável; sem -d é recusado.
+  pm_try ctrl-v2 "" "$HERE/lab-controlv2.apk"; a=$(pm_s); ja=$PM_J
+  pm_try ctrl-sem-d "" "$HERE/lab-control.apk"; b=$(pm_s); jb=$PM_J
+  pm_try ctrl-com-d "-d" "$HERE/lab-control.apk"; c=$(pm_s); jc=$PM_J
+  v=$(vname "$LAB_C")
+  if [ "$a" = success:Success ] && [ "$b" = rejected:INSTALL_FAILED_VERSION_DOWNGRADE ] && [ "$c" = success:Success ] && [ "$v" = lab-1 ]; then st=PASS
+  elif weak "$a" || weak "$b" || weak "$c"; then st=INCONCLUSIVE
+  else st=FAIL; fi
+  result B07-CTRL-DOWNGRADE "$st" 0 "controle: v2=success, sem -d=rejected:INSTALL_FAILED_VERSION_DOWNGRADE, com -d=success, versão final lab-1" \
+    "v2=$a sem_d=$b com_d=$c version_after=$v" "$([ "$st" = PASS ] || echo 'evidência insuficiente ou premissa não confirmada')" \
+    "{\"attempts\":[$ja,$jb,$jc],\"version_after\":$(jq1 "$v")}"
   CTRL_D=$st; lab_uninstall "$LAB_C"
-  # Controle positivo 2: a fixture highver instala por cima do alvo quando o certificado coincide.
-  lab_uninstall "$LAB_T"; r1=$(pm_try "" "$HERE/lab-target.apk"); r2=$(pm_try "" "$HERE/lab-highver.apk")
-  st=PASS; [ "$(cause "$r1")" = Success ] && [ "$(cause "$r2")" = Success ] && [ "$(vname "$LAB_T")" = lab-highver ] || st=INCONCLUSIVE
-  result B07-CTRL-CERT "$st" 0 "controle: versionCode maior e mesmo certificado instala" "alvo=$(cause "$r1") highver=$(cause "$r2") version_after=$(vname "$LAB_T")"
-  CTRL_C=$st; lab_uninstall "$LAB_T"
-
-  # Latência fria (gera e assina) com decomposição; a sessão segue para a matriz.
-  ph_latency cold 5 || return
-  wait_for 30 ph_ours >/dev/null || { result B07-CONV INCONCLUSIVE 0 "placeholder próprio presente" "version=$(vname "$LAB_T")" "pré-condição"; return; }
-  r=$(pm_try "" "$HERE/lab-target.apk"); c=$(cause "$r")
-  st=FAIL; [ "$c" = INSTALL_FAILED_VERSION_DOWNGRADE ] && is_placeholder "$LAB_T" && st=PASS
-  result B07-CONV "$st" 0 "instalação convencional recusada por versionCode" "causa=$c placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
-  r=$(pm_try "-d" "$HERE/lab-target.apk"); c=$(cause "$r")
-  case "$c" in
-    INSTALL_FAILED_VERSION_DOWNGRADE|INSTALL_FAILED_UPDATE_INCOMPATIBLE) st=PASS ;;
-    *) st=FAIL ;;
-  esac
-  is_placeholder "$LAB_T" || st=FAIL
-  [ "$st" = PASS ] && [ "$CTRL_D" != PASS ] && st=INCONCLUSIVE
-  result B07-DOWNGRADE "$st" 0 "downgrade privilegiado (-d, root) recusado; placeholder não depurável" "causa=$c controle_d=$CTRL_D placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
-  r=$(pm_try "" "$HERE/lab-highver.apk"); c=$(cause "$r")
-  st=FAIL; [ "$c" = INSTALL_FAILED_UPDATE_INCOMPATIBLE ] && is_placeholder "$LAB_T" && st=PASS
-  [ "$st" = PASS ] && [ "$CTRL_C" != PASS ] && st=INCONCLUSIVE
-  result B07-CERT "$st" 0 "versionCode maior, outro certificado: recusa só pela assinatura" "causa=$c controle_cert=$CTRL_C placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
-  r=$(pm_try "-d" "$HERE/lab-highver.apk"); c=$(cause "$r")
-  st=FAIL; [ "$c" = INSTALL_FAILED_UPDATE_INCOMPATIBLE ] && is_placeholder "$LAB_T" && st=PASS
-  result B07-CERT-D "$st" 0 "certificado também barra com -d" "causa=$c placeholder_intacto=$(is_placeholder "$LAB_T" && echo yes || echo no)"
-  wait_expiry >/dev/null; wait_for 60 not is_placeholder "$LAB_T" >/dev/null
-  # Latência morna (APK do placeholder em cache).
-  ph_latency warm && { wait_expiry >/dev/null; wait_for 60 not is_placeholder "$LAB_T" >/dev/null; }
+  # 2: a fixture highver instala por cima do alvo quando o certificado coincide.
   lab_uninstall "$LAB_T"
+  pm_try ctrl-alvo "" "$HERE/lab-target.apk"; a=$(pm_s); ja=$PM_J
+  pm_try ctrl-highver "" "$HERE/lab-highver.apk"; b=$(pm_s); jb=$PM_J
+  v=$(vname "$LAB_T")
+  if [ "$a" = success:Success ] && [ "$b" = success:Success ] && [ "$v" = lab-highver ]; then st=PASS
+  elif weak "$a" || weak "$b"; then st=INCONCLUSIVE
+  else st=FAIL; fi
+  result B07-CTRL-CERT "$st" 0 "controle: alvo=success, highver (mesmo certificado)=success, versão final lab-highver" \
+    "alvo=$a highver=$b version_after=$v" "$([ "$st" = PASS ] || echo 'evidência insuficiente ou premissa não confirmada')" \
+    "{\"attempts\":[$ja,$jb],\"version_after\":$(jq1 "$v")}"
+  CTRL_C=$st; lab_uninstall "$LAB_T"
+}
+
+# b07_case ID CTRL "EXPECTED_CODES" DESCRIÇÃO (usa a última pm_try)
+#   placeholder substituído por versão de fixture        -> FAIL
+#   rejected com código esperado e placeholder intacto    -> PASS (INCONCLUSIVE se o controle não passou)
+#   rejected com outro código / success contraditório     -> INCONCLUSIVE (barreira mantida por outro motivo)
+#   timeout / no_evidence / conflict                     -> INCONCLUSIVE
+b07_case() {
+  v=$(vname "$LAB_T"); s=$(pm_s); cls=""
+  case "$v" in
+    "$PH_MARK") intact=yes ;;
+    lab-*) intact=no ;;
+    *) intact=unknown ;;
+  esac
+  if [ "$intact" = no ]; then st=FAIL; cls=substituido
+  elif [ "$intact" = unknown ]; then st=INCONCLUSIVE; cls=placeholder_ausente
+  elif [ "$PM_CLASS" = rejected ]; then
+    st=INCONCLUSIVE; cls=rejeicao_inesperada
+    for x in $3; do [ "$PM_CODE" = "$x" ] && { st=PASS; cls=ok; }; done
+  elif [ "$PM_CLASS" = success ]; then st=INCONCLUSIVE; cls=contradicao_success_sem_troca
+  else st=INCONCLUSIVE; cls=$PM_CLASS; fi
+  if [ "$st" = PASS ] && [ "$2" != PASS ]; then st=INCONCLUSIVE; cls=controle_$2; fi
+  [ "$PARSER" = ok ] || { [ "$st" = PASS ] && st=INCONCLUSIVE; cls="$cls parser=$PARSER"; }
+  result "$1" "$st" "$PM_MS" "$4 (esperado: rejected:$(echo "$3" | tr ' ' '|'))" \
+    "pm=$s rc=$PM_RC placeholder_intacto=$intact version_after=$v controle=$2" "classe=$cls" \
+    "{\"attempt\":$PM_J,\"version_after\":$(jq1 "$v"),\"placeholder_intact\":\"$intact\",\"control\":\"$2\",\"class\":$(jq1 "$cls")}"
+}
+b07_matrix() {
+  wait_for 30 ph_ours >/dev/null || { result B07-CONV INCONCLUSIVE 0 "placeholder próprio presente" "version=$(vname "$LAB_T")" "pré-condição"; return 1; }
+  pm_try conv "" "$HERE/lab-target.apk"
+  b07_case B07-CONV PASS "INSTALL_FAILED_VERSION_DOWNGRADE" "instalação convencional recusada por versionCode"
+  pm_try downgrade "-d" "$HERE/lab-target.apk"
+  b07_case B07-DOWNGRADE "$CTRL_D" "INSTALL_FAILED_VERSION_DOWNGRADE INSTALL_FAILED_UPDATE_INCOMPATIBLE" "downgrade privilegiado (-d, root) recusado; placeholder não depurável"
+  pm_try cert "" "$HERE/lab-highver.apk"
+  b07_case B07-CERT "$CTRL_C" "INSTALL_FAILED_UPDATE_INCOMPATIBLE" "versionCode maior, outro certificado: recusa pela assinatura"
+  pm_try cert-d "-d" "$HERE/lab-highver.apk"
+  b07_case B07-CERT-D "$CTRL_C" "INSTALL_FAILED_UPDATE_INCOMPATIBLE" "certificado também barra com -d"
+}
+b07_release() { wait_expiry >/dev/null; wait_for 60 not is_placeholder "$LAB_T" >/dev/null; }
+
+reg5() {
+  b07_controls || return
+  ph_latency cold 5 || return        # latência fria (gera e assina); a sessão segue para a matriz
+  b07_matrix; b07_release
+  ph_latency warm && b07_release    # latência morna (APK do placeholder em cache)
+  lab_uninstall "$LAB_T"
+}
+# Modo curto b07cap: só controles + matriz (sessão de teste de 3 min só da fixture), sem latência fria/morna.
+reg5cap() {
+  b07_controls || return
+  ph_latency cap 3 || return
+  b07_matrix; b07_release
+  lab_uninstall "$LAB_T"
+}
+
+# Modo phcost (B03/B07): custo da instalação pelo PM, só com a fixture alvo e sem sessão.
+# Compara --user 0 e --user all com o APK da fixture e com o placeholder em cache (se existir),
+# lê (sem alterar) as configurações do verificador de pacotes e conta, no logcat, linhas de
+# verificação referentes à fixture dentro da janela de cada instalação (só contagem e tempos).
+verif_lines() { # DESDE_S ATÉ_S -> "linhas_janela linhas_da_fixture primeira_s ultima_s" (só contagens)
+  logcat -d -v monotonic </dev/null 2>/dev/null |
+    awk -v a="$1" -v b="$2" -v p="$LAB_T" 'tolower($0) ~ /verif/ && $1+0 >= a && $1+0 <= b {
+      n++; if (index($0, p)) { m++; if (!f) f = $1; l = $1 } }
+      END { printf "%d %d %s %s", n, m, (f ? f : "null"), (l ? l : "null") }'
+}
+phcost_one() { # LABEL USERS APK
+  lab_uninstall "$LAB_T"; sleep 1
+  mkdir -p "$WORK/ev"; o=$WORK/ev/pm-cost-$1.out; e=$WORK/ev/pm-cost-$1.err
+  cp "$3" "$WORK/t.apk" && chmod 644 "$WORK/t.apk"
+  s0=$(awk '{print $1}' /proc/uptime); t=$(now_ms)
+  timeout 90 cmd package install --user "$2" "$WORK/t.apk" </dev/null >"$o" 2>"$e"; rc=$?
+  ms=$(($(now_ms) - t)); s1=$(awk '{print $1}' /proc/uptime)
+  pm_classify "$rc" "$o" "$e"
+  # shellcheck disable=SC2046
+  set -- "$1" "$2" "$3" $(verif_lines "$s0" "$s1")
+  result "B07-PHCOST-$1" INFO "$ms" "custo da instalação (--user $2)" "ms=$ms pm=$(pm_s) verif_lines=$4/$5" "medição" \
+    "{\"label\":$(jq1 "$1"),\"users\":$(jq1 "$2"),\"ms\":$ms,\"rc\":$rc,\"class\":\"$PM_CLASS\",\"code\":$(jq1 "$PM_CODE"),\"verif_lines_window\":$4,\"verif_lines_fixture\":$5,\"verif_first_s\":$6,\"verif_last_s\":$7,\"install_start_s\":$s0,\"stdout\":$(jstr < "$o"),\"stderr\":$(jstr < "$e")}"
+  lab_uninstall "$LAB_T"
+}
+phcost() {
+  baseline
+  g() { v=$(settings get global "$1" </dev/null 2>/dev/null); jq1 "${v:-null}"; }
+  result B07-PHCOST-SETTINGS INFO 0 "configuração do verificador (somente leitura)" "-" "medição" \
+    "{\"verifier_verify_adb_installs\":$(g verifier_verify_adb_installs),\"package_verifier_enable\":$(g package_verifier_enable),\"verifier_timeout\":$(g verifier_timeout),\"package_verifier_user_consent\":$(g package_verifier_user_consent),\"users\":$(jq1 "$(users | tr '\n' ' ')")}"
+  ph=/data/user/0/$APP/files/placeholders/ph-$LAB_T.apk
+  for r in 1 2; do
+    phcost_one "fixture-u0-$r" 0 "$HERE/lab-target.apk"
+    phcost_one "fixture-all-$r" all "$HERE/lab-target.apk"
+    if [ -f "$ph" ]; then
+      phcost_one "ph-u0-$r" 0 "$ph"
+      phcost_one "ph-all-$r" all "$ph"
+    fi
+  done
+  [ -f "$ph" ] || result B07-PHCOST-PH SKIP 0 "placeholder da fixture em cache" "ausente" "rode b07cap ou regress antes"
+  reconcile
 }
 
 # ---------- detector (C02–C04): perfil de teste sintético na fixture social ----------
@@ -603,19 +768,56 @@ a11y_enable() { # salva a lista original (uma vez) e acrescenta o detector
   case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
   settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
 }
-social_open() { # [extras...]
+# social_open LABEL [extras...]: abre a fixture social e guarda a saída íntegra do am start -W.
+# -> AM_RC AM_MS AM_STATUS AM_ERR AM_J (stdout, stderr, código, estado da tela antes da abertura)
+wakefulness() { dumpsys power </dev/null 2>/dev/null | sed -n 's/.*mWakefulness=\([A-Za-z]*\).*/\1/p' | head -1; }
+social_open() {
+  lbl=$1; shift
   am force-stop --user 0 "$LAB_S" </dev/null >/dev/null 2>&1
-  timeout 20 am start -W --user 0 -n "$LAB_S/$LAB_ACT" "$@" </dev/null >/dev/null 2>&1
+  rm -f "/data/user/0/$LAB_S/files/diag"
+  wk=$(wakefulness); woke=no
+  # Só acende a tela (KEYCODE_WAKEUP); nunca desbloqueia nem mexe no bloqueio.
+  if [ -n "$wk" ] && [ "$wk" != Awake ]; then input keyevent KEYCODE_WAKEUP </dev/null >/dev/null 2>&1; woke=yes; sleep 1; fi
+  mkdir -p "$WORK/ev"; o=$WORK/ev/am-$lbl.out; e=$WORK/ev/am-$lbl.err
+  t=$(now_ms)
+  timeout 20 am start -W --user 0 -n "$LAB_S/$LAB_ACT" "$@" </dev/null >"$o" 2>"$e"; AM_RC=$?
+  AM_MS=$(($(now_ms) - t))
+  AM_STATUS=$(tr -d '\r' < "$o" | sed -n 's/^Status: //p' | head -1)
+  AM_ERR=$(cat "$o" "$e" | tr -d '\r' | grep -E -c '^(Error|Warning|Exception)|Exception:')
+  AM_J="{\"rc\":$AM_RC,\"ms\":$AM_MS,\"status\":$(jq1 "$AM_STATUS"),\"error_lines\":$AM_ERR,\"wakefulness_before\":$(jq1 "$wk"),\"woke\":\"$woke\",\"stdout\":$(jstr < "$o"),\"stderr\":$(jstr < "$e")}"
 }
-top_activity() { dumpsys activity activities </dev/null 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity' | grep -o '[a-z0-9_.]*/[A-Za-z0-9_.]*' | head -1; }
+# Atividade em foco, por três fontes (o formato do dumpsys muda entre versões); "fonte:pkg/act".
+top_activity() {
+  a=$(dumpsys activity activities </dev/null 2>/dev/null | grep -m1 -E 'topResumedActivity|mResumedActivity|ResumedActivity' | grep -E -o '[a-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+  [ -n "$a" ] && { echo "activities:$a"; return; }
+  a=$(dumpsys window </dev/null 2>/dev/null | grep -m1 -E 'mCurrentFocus|mFocusedWindow' | grep -E -o '[a-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+  [ -n "$a" ] && { echo "window:$a"; return; }
+  a=$(dumpsys window </dev/null 2>/dev/null | grep -m1 'mFocusedApp' | grep -E -o '[a-z0-9_.]+/[A-Za-z0-9_.$]+' | head -1)
+  [ -n "$a" ] && echo "focused_app:$a"
+}
 # settle: pede reconciliação e espera um status publicado depois do pedido (contadores consistentes).
 settle() { t=$(now_ms); reconcile; wait_for 15 fresh_status "$t" >/dev/null; }
 det_connected() { settle; [ "$(det_field connected)" = true ]; }
 test_profiles_ge() { [ "$(det_field test_profiles)" -ge "$1" ] 2>/dev/null; }
 s_suspended() { suspended 0 "$LAB_S"; }
 test_profiles_zero() { settle; [ "$(det_field test_profiles)" = 0 ]; }
-sdiag() { sed -n "s/.*$1=\([0-9]*\).*/\1/p" "/data/user/0/$LAB_S/files/diag" 2>/dev/null; }
-social_fg() { [ "$(sdiag foreground)" = 1 ] && top_activity | grep -q "^$LAB_S/"; }
+# diag da fixture: "foreground= focus= text_len= created= started= resumed= paused= stopped= window= error=";
+# chave isolada por início de linha ou espaço (window/focus não se confundem).
+sdiag() { sed -n -E "s/(^|.* )$1=([0-9]+).*/\2/p" "/data/user/0/$LAB_S/files/diag" 2>/dev/null | head -1; }
+sdiag_raw() { tr -d '\n' < "/data/user/0/$LAB_S/files/diag" 2>/dev/null; }
+# Primeiro plano comprovado pela própria fixture: retomada e com foco de janela.
+social_fg() { [ "$(sdiag foreground)" = 1 ] && [ "$(sdiag window)" = 1 ]; }
+# open_class: classe da falha de abertura (só chamada quando social_fg não ocorreu).
+open_class() {
+  if [ "$AM_RC" != 0 ] || [ "$AM_ERR" != 0 ] || { [ -n "$AM_STATUS" ] && [ "$AM_STATUS" != ok ]; }; then echo am_start
+  elif [ ! -f "/data/user/0/$LAB_S/files/diag" ]; then
+    if pidof "$LAB_S" >/dev/null 2>&1; then echo processo_sem_diag; else echo sem_processo; fi
+  elif [ -n "$(sdiag error)" ] && [ "$(sdiag error)" != 0 ]; then echo erro_inicializacao
+  elif [ "$(sdiag resumed)" = 0 ]; then echo criada_nao_retomada
+  elif [ "$(sdiag foreground)" = 0 ]; then echo retomada_e_pausada
+  else echo sem_foco_de_janela; fi
+}
+open_metrics() { echo "{\"am\":$AM_J,\"diag\":$(jq1 "$(sdiag_raw)"),\"top\":$(jq1 "$(top_activity)"),\"wakefulness_after\":$(jq1 "$(wakefulness)"),\"pid\":$(jq1 "$(pidof "$LAB_S" 2>/dev/null)")}"; }
 social_focus() { [ "$(sdiag focus)" = 1 ]; }
 social_text_len() { [ "$(sdiag text_len)" = "$1" ]; }
 text_events_gt() { settle; [ "$(det_field text_events)" -gt "$1" ] 2>/dev/null; }
@@ -647,7 +849,7 @@ det_setup() {
 
 det_header() {
   tt=$(det_field test_triggers); sg=$(det_field signals)
-  social_open --es profile rg_lab_other; sleep 4; settle
+  social_open hdr-other --es profile rg_lab_other; sleep 4; settle
   # O caso só vale se o detector de fato avaliou a tela (signals aumentou) e não disparou.
   ok=PASS; [ "$(det_field signals)" -gt "${sg:-0}" ] 2>/dev/null || ok=FAIL
   [ "$(det_field test_triggers)" = "$tt" ] || ok=FAIL; s_suspended && ok=FAIL; lab_session && ok=FAIL
@@ -655,7 +857,7 @@ det_header() {
   input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1; sleep 1
 
   t0=$(now_ms)
-  social_open --es profile "$TEST_PROFILE"
+  social_open hdr --es profile "$TEST_PROFILE"
   lat=$(wait_for 20 s_suspended) && st=PASS || st=FAIL
   result C04-HEADER "$st" "$(($(now_ms) - t0))" "cabeçalho com perfil cadastrado: volta ao início e suspende a fixture social"     "suspended=$(s_suspended && echo yes || echo no) top=$(top_activity) test_triggers=$tt->$(det_field test_triggers) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat test_pkg=$(test_pkg)"
   if [ "$st" = PASS ]; then
@@ -671,10 +873,11 @@ det_search() {
   if lab_session; then wait_expiry >/dev/null; fi
   s_suspended && wait_for 60 not s_suspended >/dev/null
   settle; tt=$(det_field test_triggers); te=$(det_field text_events); ss=$(det_field search_signals)
-  rm -f "/data/user/0/$LAB_S/files/diag"
-  social_open --ez search true
+  social_open search --ez search true
   d="fg"; if ! wait_for 10 social_fg >/dev/null; then
-    result C04-SEARCH INCONCLUSIVE 0 "fixture em primeiro plano" "classe=precondicao top=$(top_activity) diag_fg=$(sdiag foreground)" "fixture não abriu"; return
+    result C04-SEARCH INCONCLUSIVE "$AM_MS" "fixture retomada e com foco de janela" \
+      "classe=precondicao_$(open_class) am_status=$AM_STATUS am_rc=$AM_RC diag=$(sdiag_raw) top=$(top_activity)" "detector não exercitado" "$(open_metrics)"
+    return
   fi
   d="$d focus"; if ! wait_for 10 social_focus >/dev/null; then
     result C04-SEARCH INCONCLUSIVE 0 "campo de busca com foco" "classe=harness top=$(top_activity) focus=$(sdiag focus)" "foco não obtido"; return
@@ -698,7 +901,8 @@ det_search() {
     else cls=enforcement; fi
   fi
   result C04-SEARCH "$st" "$total" "busca pelo perfil cadastrado dispara" \
-    "classe=$cls etapas=$d text_events=$te->$te2 search_signals=$ss->$ss2 test_triggers=$tt->$tt2 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat top=$(top_activity)"
+    "classe=$cls etapas=$d text_events=$te->$te2 search_signals=$ss->$ss2 test_triggers=$tt->$tt2 last=$(det_field last_decision) decision_ms=$(det_field last_decision_latency_ms) enforce_ms=$(det_field last_trigger_to_enforce_ms) wait_ms=$lat top=$(top_activity)" "" \
+    "{\"class\":$(jq1 "$cls"),\"stages\":$(jq1 "$d"),\"wait_ms\":${lat:-null},\"total_ms\":$total,\"detector\":$(jobj detector),\"open\":$(open_metrics)}"
   if [ "$st" = PASS ]; then wait_expiry >/dev/null; wait_for 60 not s_suspended >/dev/null; fi
 }
 
@@ -715,6 +919,25 @@ det_teardown() {
 
 reg4() { det_setup || return; det_header; det_search; det_teardown; }
 reg4s() { det_setup || return; det_search; det_teardown; } # regressão: só a busca
+# Modo curto searchopen: só a abertura da fixture de busca (sem detector, perfil ou sessão).
+searchopen() {
+  [ -f "$HERE/lab-social.apk" ] || { result C04-SEARCH-OPEN SKIP 0 "fixture social" "lab-social.apk ausente" "artefato antigo"; return; }
+  lab_uninstall "$LAB_S"; r=$(lab_install 0 "$HERE/lab-social.apk")
+  installed 0 "$LAB_S" || { result C04-SEARCH-OPEN FAIL 0 "fixture social instalada" "$r"; return; }
+  for i in 1 2; do
+    social_open "open-$i" --ez search true
+    if lat=$(wait_for 10 social_fg) && wait_for 5 social_focus >/dev/null; then
+      result "C04-SEARCH-OPEN-$i" PASS "$((AM_MS + lat))" "fixture retomada, com foco de janela e campo de busca focado" \
+        "am_status=$AM_STATUS focus=$(sdiag focus) diag=$(sdiag_raw) top=$(top_activity)" "" "$(open_metrics)"
+    else
+      c=$(open_class); social_fg && c=sem_foco_no_campo
+      result "C04-SEARCH-OPEN-$i" INCONCLUSIVE "$AM_MS" "fixture retomada, com foco de janela e campo de busca focado" \
+        "classe=$c am_status=$AM_STATUS am_rc=$AM_RC diag=$(sdiag_raw) top=$(top_activity)" "abertura não comprovada" "$(open_metrics)"
+    fi
+    input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1; sleep 2
+  done
+  lab_uninstall "$LAB_S"
+}
 
 # ---------- modo observe (opcional, interativo): detector na versão real do Instagram ----------
 # O usuário escolhe, na hora, uma conta pública de marca/instituição (não uma pessoa, nunca um
@@ -785,6 +1008,10 @@ play() {
 expected() {
   case "$MODE" in
     regress) echo "B07-CTRL-DOWNGRADE B07-CTRL-CERT B07-LAT-cold B07-CONV B07-DOWNGRADE B07-CERT B07-CERT-D B07-LAT-warm C03-ENABLE C02-01 C02-PRIV C04-SEARCH C03-RESTORE B1-06" ;;
+    b07cap) echo "B07-CTRL-DOWNGRADE B07-CTRL-CERT B07-LAT-cap B07-CONV B07-DOWNGRADE B07-CERT B07-CERT-D" ;;
+    phcost) echo "B07-PHCOST-SETTINGS B07-PHCOST-fixture-u0-1 B07-PHCOST-fixture-all-1" ;;
+    searchopen) echo "C04-SEARCH-OPEN-1 C04-SEARCH-OPEN-2" ;;
+    search) echo "C04-SEARCH-OPEN-1 C04-SEARCH-OPEN-2 C03-ENABLE C02-01 C02-PRIV C04-SEARCH C03-RESTORE" ;;
     lote1) echo "B1-01 B1-04 B3-01 B2-01 B2-01-reinstall B2-02s B2-03 B1-02 B3-02 B1-06 C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C03-REAL-NOACTION" ;;
@@ -809,7 +1036,7 @@ report() {
     printf '{\n  "schema": 1,\n  "suite": "relapseguard-b2",\n  "generated_uptime_ms": %s,\n  "preflight": {\n' "$(now_ms)"
     awk -F'\t' 'NR>1{printf ",\n"} {k=$1; if ($1=="catalog") k="catalog:" $2; v=($1=="catalog")?$3:$2; printf "    \"%s\": \"%s\"", k, v}' "$WORK/pre.tsv"
     printf '\n  },\n  "results": [\n'
-    cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | awk -F'\t' 'NR>1{printf ",\n"} {printf "    {\"id\": \"%s\", \"status\": \"%s\", \"latency_ms\": %s, \"expected\": \"%s\", \"observed\": \"%s\", \"reason\": \"%s\"}", $1, $2, ($3==""?0:$3), $4, $5, $6}'
+    cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | awk -F'\t' 'NR>1{printf ",\n"} {m=($7 ~ /^\{.*\}$/)?$7:"{}"; printf "    {\"id\": \"%s\", \"status\": \"%s\", \"latency_ms\": %s, \"expected\": \"%s\", \"observed\": \"%s\", \"reason\": \"%s\", \"metrics\": %s}", $1, $2, ($3==""?0:$3), $4, $5, $6, m}'
     printf '\n  ],\n  "summary": "%s"\n}\n' "$(cat "$RES" "$WORK"/stage*.tsv 2>/dev/null | cut -f2 | sort | uniq -c | awk '{printf "%s=%s ", $2, $1}')"
   } > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
 }
@@ -831,8 +1058,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe) MODE=$mode ;;
-    *) echo "uso: $0 [regress|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -847,6 +1074,10 @@ main() {
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;
+    b07cap) stages="reg5cap" ;;
+    phcost) stages="phcost" ;;
+    searchopen) stages="searchopen" ;;
+    search) stages="searchopen reg4s" ;;
     lote1) stages="reg1 reg3 reg4" ;;
     detector) stages="reg4" ;;
     *) stages="stage1 stage2 stage3 stage4 reg2" ;;
