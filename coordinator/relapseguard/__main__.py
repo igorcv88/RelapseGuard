@@ -87,7 +87,20 @@ def main(argv=None):
     cfg = _cfg(args.config)
     provision(reg, cfg)
     lock = threading.Lock()
-    coord = Coordinator(reg)
+    adapter = None
+    if cfg.get("adguard_url"):
+        from . import adguard
+        with open(os.environ.get("RG_CATALOG", "catalog/services.json"), encoding="utf-8") as f:
+            catalog = json.load(f)
+        adapter = adguard.AdGuardAdapter(
+            adguard.AdGuardClient(cfg["adguard_url"], cfg.get("adguard_user", ""), cfg.get("adguard_password", "")),
+            catalog, [c for c in cfg.get("adguard_clients", []) if c])
+        if not adapter.clients:
+            logging.warning("AdGuard configurado sem adguard_clients: nenhuma regra será aplicada")
+        adapter.submit(reg.active(now_ms()))     # reconcilia o bloco na partida (inclusive removendo sobras)
+        adapter.start()
+    coord = Coordinator(reg, on_change=adapter.submit if adapter else None)
+    coord.adapters = {"adguard": adapter.stats} if adapter else {}
     from .mqtt_bridge import Bridge
     bridge = Bridge(coord, lock, cfg, now_ms)
     from . import portal

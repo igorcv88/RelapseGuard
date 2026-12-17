@@ -31,6 +31,7 @@ class Coordinator:
         self.reg = registry
         self.on_change = on_change or (lambda active: None)   # adaptadores (DNS/LAN, HA)
         self.rejections: dict[str, int] = {}
+        self.adapters: dict[str, dict] = {}
 
     def _reject(self, reason: str) -> list[Publish]:
         self.rejections[reason] = self.rejections.get(reason, 0) + 1
@@ -84,4 +85,5 @@ class Coordinator:
 
     def status(self, now: int) -> str:
         return json.dumps({"active": self.reg.active(now), "devices": self.reg.health(now),
-                           "rejections": self.rejections}, sort_keys=True)
+                           "rejections": self.rejections,
+                           "adapters": self.adapters}, sort_keys=True)
