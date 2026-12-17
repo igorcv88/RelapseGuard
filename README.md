@@ -14,8 +14,9 @@ Planejamento e status por tarefa: [docs/BACKLOG.md](docs/BACKLOG.md), a referên
 | `catalog/services.json` | 19/20 pacotes e 21 domínios verificados em fontes oficiais; restantes `candidate` (nunca aplicados) |
 | `android/app`: gatilho manual, enforcer root, watchdog por eventos, placeholders, abandono de download, regras web, modo de teste | Suspensão, watchdog, placeholder, recusa de instalação, expiração e web sintética aprovados fisicamente; pendências no backlog |
 | Detector Accessibility + perfis conhecidos (C02–C04) | Implementado; validação física pendente (fixture social e modo `observe`) |
-| `coordinator/`: protocolo v1 em Python com casos compartilhados com o Android | Implementado (D01); coordenador HA aguardando inventário do ambiente |
-| Agente Windows, extensão de navegador | Pendente (aguardando inventário) |
+| `coordinator/`: protocolo v1, envelope autenticado, coordenador SQLite, portal da pessoa de confiança (passkey), ponte MQTT, adaptador AdGuard Home, add-on HAOS | Implementado e testado em CI; sem validação no HA real |
+| Sincronização Android (MQTT/TLS) e autoridade de recuperação (A07) verificada no aparelho | Implementado; validação física pendente |
+| `windows/`: serviço `rg-agent.exe`, `hosts` + política do Chrome, extensão MV3, Native Messaging, harness PowerShell | Implementado; testes .NET com os mesmos casos; validação física pendente |
 | IA contextual | Fase posterior; não bloqueia o MVP determinístico |
 
 ## Estrutura
@@ -25,9 +26,10 @@ core/         Regras determinísticas em Kotlin/JVM, sem I/O (consumidas pelo ap
 android/      App Android (:app) e fixtures sintéticas do harness (:fixture)
 catalog/      ServiceCatalog versionado com fontes (categorias instagram e dating)
 protocol/     JSON Schema do evento de sessão v1 e casos de interoperabilidade
-coordinator/  Implementação de referência em Python (base do coordenador Home Assistant)
-device/       Harness físico (Termux, root) e scripts de inventário
-docs/         Backlog, checkpoints, roteiro físico e recuperação
+coordinator/  Coordenador (Python): registro, MQTT, portal de custódia, AdGuard, add-on HAOS
+windows/      Agente Windows (.NET 8), extensão Chrome, harness PowerShell
+device/       Harness físico Android (Termux, root) e scripts de inventário
+docs/         Backlog, modelo de ameaça, checkpoints, roteiros físicos, rede e recuperação
 ```
 
 ## Invariantes implementados em `core/`
@@ -47,11 +49,12 @@ docs/         Backlog, checkpoints, roteiro físico e recuperação
 
 ```sh
 ./gradlew :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug
-(cd coordinator && python3 -m unittest discover -s tests -t .)
+(cd coordinator && python3 -m unittest discover -s tests -t .)   # requer o pacote cryptography
+dotnet test windows/tests/Core.Tests && dotnet publish windows/src/Agent -c Release
 shellcheck -s sh device/android/*.sh
 ```
 
-Requer JDK 21, Android SDK 36 e Python 3.11+. A CI roda os mesmos passos em cada push e PR e publica um APK temporário assinado com o harness e as fixtures. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
+Requer JDK 21, Android SDK 36, Python 3.11+ e .NET 8 SDK. Modelo de ameaça: [docs/threat-model.md](docs/threat-model.md). A CI roda os mesmos passos em cada push e PR e publica um APK temporário assinado com o harness e as fixtures. Recuperação administrativa: [docs/recovery.md](docs/recovery.md).
 
 ## Privacidade
 

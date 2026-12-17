@@ -41,3 +41,7 @@ device/android/out/
 *.inventory.txt
 gradle.log
 __pycache__/
+
+# .NET (agente Windows)
+windows/**/bin/
+windows/**/obj/

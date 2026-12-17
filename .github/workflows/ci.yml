@@ -46,6 +46,51 @@ jobs:
           path: dist/relapseguard_coordinator.tar.gz
           retention-days: 30
 
+  windows:
+    name: Windows agent (shared cases, cross-publish, harness parse)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (SHA-256 object format)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --no-tags --depth 1 origin "+${GITHUB_REF}:refs/remotes/origin/ci"
+          git checkout -q --detach refs/remotes/origin/ci
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ] || { echo "::error::ref moved"; exit 1; }
+      - name: Core tests (mesmos casos de Kotlin e Python)
+        run: dotnet test windows/tests/Core.Tests -c Release
+      - name: Publish rg-agent.exe (win-x64, self-contained)
+        run: dotnet publish windows/src/Agent -c Release -o dist/agent
+      - name: Harness and extension syntax
+        run: |
+          set -euo pipefail
+          pwsh -NoProfile -c '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("windows/harness/rg-harness.ps1",[ref]$null,[ref]$e); if ($e) { $e | % { Write-Error "$($_.Extent.StartLineNumber): $($_.Message)" }; exit 1 }'
+          for f in windows/extension/*.js; do node -e "new Function(require('fs').readFileSync('$f','utf8'))"; done
+          python3 -c "import json; json.load(open('windows/extension/manifest.json'))"
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/pkg
+          cp dist/agent/rg-agent.exe dist/pkg/
+          cp -r windows/extension dist/pkg/extension
+          cp windows/harness/rg-harness.ps1 docs/windows.md dist/pkg/
+          {
+            echo "commit=${GITHUB_SHA}"
+            echo "agent_version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' windows/src/Agent/RelapseGuard.Agent.csproj)"
+            echo "agent_sha256=$(sha256sum dist/pkg/rg-agent.exe | cut -d' ' -f1)"
+            echo "extension_id=$(cat windows/extension/EXTENSION_ID)"
+            echo "harness_protocol=$(sed -n 's/^\$HarnessProtocol = //p' windows/harness/rg-harness.ps1)"
+          } > dist/pkg/build-info.txt
+          cat dist/pkg/build-info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RelapseGuard-windows-${{ github.sha }}
+          path: dist/pkg/
+          if-no-files-found: error
+          retention-days: 7
+
   core:
     name: Core tests, Android build and device scripts
     runs-on: ubuntu-24.04

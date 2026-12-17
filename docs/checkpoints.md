@@ -1,5 +1,26 @@
 # Checkpoints
 
+## Lote 2 — 17/12/2026 · coordenador, custódia, LAN, sincronização Android e agente Windows
+
+**Validação do Lote 1 (`a0d2241`).** 16 PASS / 1 FAIL (C04-SEARCH) / 1 SKIP (B1-06). Aprovados: B1-01 (80 ms), B1-04 (2 350 ms), B2-01 (13 740 + 1 670 ms), B2-01-reinstall, B2-02s (1 110 ms), B2-03, B1-02, B3-01, B3-02, C03-ENABLE, C02-01, C02-PRIV, C04-NEG, C04-HEADER (880 ms; decisão 158 ms, enforce 785 ms), C04-RESTORE, C03-RESTORE. Circunstância: o preflight registrou `0.2.0-b2` e hash divergente porque o harness começou durante a atualização; resultados aceitos e o preflight corrigido (H05).
+
+**Feito.**
+- `e5810d6`: H05 integridade (espera da atualização, hash, versão/protocolo, identidade no relatório); matriz B07 com controles e causa de recusa; tempo por fase da reconciliação; diagnóstico C04-SEARCH; D03 envelope; D04 coordenador.
+- `1f37da5`: A07 autoridade de recuperação (passkey do custodiante verificada no dispositivo), portal compatível com Safari/iOS, ponte MQTT, add-on HAOS.
+- `b0a4632`: D06 adaptador AdGuard Home; modelo de ameaça; backlog R8/R9.
+- `b2d9c07`: D05 cliente Android (MQTT/TLS, AndroidKeyStore, estado só por acréscimo, recuperação no aparelho), 0.4.0-lote2.
+- Este checkpoint: E02–E07 agente Windows (.NET 8), extensão MV3, Native Messaging, harness PowerShell; CI publica o pacote Windows.
+
+**Decisões.**
+- Quem controla o coordenador não libera nada: concessões são verificadas em cada dispositivo contra a passkey fixada; troca de custodiante só com concessão do atual ou 48 h.
+- Estado remoto só acrescenta sessões; encerrar exige concessão ou prazo; `event_id` visto impede reativação.
+- LAN: regras seletivas por cliente no AdGuard; sem clientes configurados, nada é aplicado.
+- Windows: sem driver; senha de administrador não basta para parar/desinstalar; edição manual revertida e contada; limite de administrador declarado.
+
+**Testes.** Gradle (core, detekt, lint, release, fixtures); Python 19 testes com `cryptography`; .NET 12 testes com os casos de Kotlin/Python; `shellcheck`; sintaxe do harness PowerShell e da extensão.
+
+**Não validado.** Nada do Lote 2 no aparelho, no HA real, no gateway ou no Windows.
+
 ## Lote 1 — 17/12/2026 · detector de perfis, contrato v1 interoperável, backlog
 
 Status por tarefa em [BACKLOG.md](BACKLOG.md). Commits: `3f04752`, `2f8a70f` e o checkpoint seguinte.

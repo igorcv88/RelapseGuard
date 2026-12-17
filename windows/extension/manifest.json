@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "RelapseGuard",
+  "version": "0.1.0",
+  "description": "Bloqueio durante sessões do RelapseGuard e gatilho por perfil cadastrado (Instagram). Sem coleta de conteúdo.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs7mIGxfmpa2Bk56YeKKwo135STkuUqCHBwjOSz1DzqByhvCP6Pm8DOOYcepCZ+2v2EN2w2nrF4MSiqT1z3guem5qVHM6hOzkMZzaicwR/XA2uezp0Gm1sSRdEcnf+wMp5PMHYJiJKWYJk9pyJD8MpprUFGhiEy5HTQshy68LMfY3+H94XtJRX/LIQqXFlylgYZ5fprMlqhBosOmV9Ydy8cHZmDXEhuysy3P3Gb2XnjfSHqJQUS4OqENLEkliKtd2Txlvhd72KVz2YLwtqxolm41s3O9nM9dRMKJvf6Z/jo5fqw7U0AZ09LcUPbgVtHbXjRPdGy0s0rSdGOh5WNGbjwIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": [
+    "nativeMessaging",
+    "declarativeNetRequest",
+    "webNavigation",
+    "alarms",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "RelapseGuard"
+  }
+}

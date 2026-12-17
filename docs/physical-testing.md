@@ -1,4 +1,4 @@
-# Roteiro de validação física · Lote 1 (B1.2/B2/B3 + detector)
+# Roteiro de validação física · Android (Lote 1 + regressão do Lote 2)
 
 Execução automática, sem ADB e sem reboot, com cerca de 12 min. Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
@@ -30,28 +30,26 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Modo `regress` (padrão)
+## Modo `regress` (padrão, harness protocolo 4)
 
-Uma etapa de cerca de 6 min, mais o perfil secundário se estiver ativo. Casos aprovados na rodada anterior não são repetidos, exceto os necessários como pré-condição.
+Só o que ficou pendente na rodada de `a0d2241` (16 PASS / 1 FAIL / 1 SKIP). O preflight espera a atualização terminar e confere versão, hash do APK instalado contra `build-info.txt` e protocolo; se não baterem, encerra sem testar (código 3).
 
 | Caso | Critério |
 |---|---|
-| B1-01, B1-04, B3-01 | Pré-condições e regressão curta (as mesmas da rodada anterior) |
-| B2-01 | Após a remoção da fixture, o PM mostra o placeholder. O harness espera um `status.json` **publicado depois da remoção** que o liste como próprio (marcador + certificado). Também confere o ledger no estado persistido. Registra as duas latências e os eventos |
-| B2-02s | Sessão `pm install-create --pkg <alvo>`, como faz uma loja ao baixar. O app deve abandoná-la (contador `download.sessions_abandoned`), e uma escrita posterior na sessão deve falhar |
-| B2-03 | Instalação multipart recusada no commit |
-| B1-02, B3-02 | Expiração: placeholder e regras removidos |
+| B07-CTRL-DOWNGRADE | Controle positivo: `-d` permite downgrade da fixture `lab-controlv2` (mesma assinatura) — mostra que a condição privilegiada vale |
+| B07-CTRL-CERT | Controle: fixture `lab-highver` (versão acima do placeholder, outra assinatura) é recusada só por certificado |
+| B07-LAT-cold / -warm | Latência por fase da reconciliação (evento, debounce/fila, inventário, gerar/assinar ou reutilizar placeholder, instalação, identidade/ledger, publicação), com cache apagado e reaproveitado |
+| B07-CONV, B07-DOWNGRADE, B07-CERT, B07-CERT-D | Instalação convencional, com `-d`, e versão superior com/sem `-d` contra o placeholder: todas recusadas, com a causa efetiva (`INSTALL_*`) registrada |
+| C03-ENABLE, C02-01, C02-PRIV | Pré-condições do detector |
+| C04-SEARCH | Diagnóstico em camadas: precondição (fixture em primeiro plano, campo focado, texto inserido), harness, reconhecimento (`text_events`/`search_signals`) ou enforcement; contadores lidos após status consistente |
+| C03-RESTORE | Lista de acessibilidade restaurada |
 | B1-06 | Só com o perfil secundário em execução; senão `SKIP` |
 
-| C03-ENABLE | Serviço de acessibilidade do RelapseGuard conectado; serviços que você já tinha continuam ativos |
-| C02-01, C02-PRIV | Perfil de teste sintético cadastrado; o nome não aparece em claro no estado nem no `status.json` |
-| C04-NEG | A fixture social mostra outro usuário: a tela é avaliada (`signals` aumenta) e nada dispara |
-| C04-HEADER | A fixture mostra o perfil de teste no cabeçalho: volta à tela inicial e a fixture é suspensa. Registra as latências até a decisão, até a suspensão e até a reconciliação |
-| C04-RESTORE | A fixture volta ao normal após o teste de 2 min |
-| C04-SEARCH | Digitar o perfil de teste na busca da fixture (`input text`) dispara |
-| C03-RESTORE | Lista de acessibilidade igual à original e perfis de teste removidos |
+O modo `lote1` repete a matriz completa da rodada anterior, se necessário.
 
 A identidade do placeholder (PH-ID, aprovada) fica no modo `run`.
+
+Windows: ver `docs/windows.md` (harness PowerShell, ~4 min). Coordenador/LAN: validação integrada D07 depois das validações isoladas (`docs/network-d06.md`).
 
 Durante a etapa do detector a tela muda sozinha (fixture abrindo e voltando ao início). Não toque no aparelho.
 
