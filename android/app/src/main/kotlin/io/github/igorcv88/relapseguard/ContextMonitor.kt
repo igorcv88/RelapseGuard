@@ -7,7 +7,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import io.github.igorcv88.relapseguard.core.CandidateExtractor
 import io.github.igorcv88.relapseguard.core.ContextKind
 import io.github.igorcv88.relapseguard.core.ContextSignal
@@ -161,7 +160,6 @@ class ContextMonitor : AccessibilityService() {
         val displayW = resources.displayMetrics.widthPixels
         val clsLow = eventClassName.lowercase()
         val isModalWindow = ("dialog" in clsLow || "bottomsheet" in clsLow || "popup" in clsLow || "actionsheet" in clsLow) ||
-            root.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION_PANEL ||
             (displayH > 0 && window.height() > 0 && window.height() < (displayH * 85) / 100) ||
             (displayW > 0 && window.width() > 0 && window.width() < (displayW * 92) / 100)
 
