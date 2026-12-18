@@ -453,7 +453,8 @@ class MainActivity : ComponentActivity() {
                 "Watchdog: eventos ${EventStats.mode} · todos os perfis ${if (snap.crossUserEvents) "sim" else "não"} · " +
                     "alarme exato ${if (alarms) "sim" else "não"} · bateria ${if (pm.isIgnoringBatteryOptimizations(packageName)) "isenta" else "otimizada"} · " +
                     "backup ${if (snap.backupIntact) "íntegro" else "pendente"} · cofre A10 ${if (snap.vaultOk) "ok (g${snap.vaultGeneration}/e${snap.installEpoch})" else "pendente"} · " +
-                    "proteção desinstalação ${if (snap.uninstallProtectionActive) "ativa" else "inativa"} · " +
+                    "bloqueio nativo PM ${when { snap.pmUninstallBlocked -> "ativo"; snap.pmUninstallBlockSupported == false -> "não suportado"; else -> "inativo" }} · " +
+                    "admin ${if (snap.uninstallProtectionActive) "ativo" else "inativo"} · " +
                     "web QUIC fallback ${if (snap.webQuicFallbackActive) "ativo" else "inativo"} · " +
                     "última verificação ${snap.lastReconcileLatencyMs ?: "-"} ms",
                 style = MaterialTheme.typography.bodySmall,

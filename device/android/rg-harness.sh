@@ -29,6 +29,9 @@
 #   b14a10     não-destrutivo (protocolo 10, ~3 min): valida B14 (GuardAdminReceiver sem Device Owner,
 #              coexistência com Pasta Segura/essenciais), A10 (cofre AEAD em /data/adb/relapseguard-vault
 #              com permissões 0700/0600, vault_ok=true e simulação isolada) e B11-WEB-QUIC-RESTORE.
+#   b14pm      curto e não-destrutivo (protocolo 11, ~30 s): prova completa do bloqueio nativo
+#              blockUninstall do PackageManagerService na fixture lab.target (set true -> recusa
+#              DELETE_FAILED_OWNER_BLOCKED -> set false -> uninstall Success) + B14-SELF-PROTECTED.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -184,7 +187,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=10
+HARNESS_PROTOCOL=11
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1337,6 +1340,63 @@ a10_vault_ok() {
     "vault_ok=${v_ok:-none} gen=${v_gen:-0} epoch=${v_ep:-0} files=$v_files dir_perm=$v_perm key_perm=$k_perm sim_ok=$sim_ok"
 }
 
+pm_block_call() {
+  app_apk=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | head -1)
+  [ -n "$app_apk" ] || { echo "@@err supported=false reason=apk_path_empty"; return 1; }
+  CLASSPATH="$app_apk" /system/bin/app_process /system/bin "$APP.PmUninstallBlockHelper" "$@" </dev/null 2>/dev/null
+}
+
+b14_pm_block_lab() {
+  CUR=$RES
+  step "B14 bloqueio nativo PackageManager (set true -> recusa -> set false -> uninstall) na fixture lab.target"
+  baseline
+  pm_block_call set "$LAB_T" 0 false >/dev/null 2>&1 || true
+  lab_uninstall "$LAB_T"
+  cp "$HERE/lab-target.apk" "$WORK/b14.apk" && chmod 644 "$WORK/b14.apk"
+  timeout 60 cmd package install --user 0 "$WORK/b14.apk" </dev/null >/dev/null 2>&1
+  rm -f "$WORK/b14.apk"
+  if ! installed 0 "$LAB_T"; then
+    result B14-PM-BLOCK-LAB INCONCLUSIVE 0 "fixture lab.target instalada" "install falhou" "pré-condição"
+    return
+  fi
+  s1=$(pm_block_call set "$LAB_T" 0 true | tr '\n' ' ')
+  u_blocked=$(timeout 30 cmd package uninstall --user 0 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  still_there=$(installed 0 "$LAB_T" && echo yes || echo no)
+  s0=$(pm_block_call set "$LAB_T" 0 false | tr '\n' ' ')
+  u_ok=$(timeout 30 cmd package uninstall --user 0 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  gone=$(installed 0 "$LAB_T" && echo no || echo yes)
+  st=FAIL
+  if printf '%s' "$s1" | grep -q 'blocked=true' \
+    && printf '%s' "$u_blocked" | grep -q 'DELETE_FAILED_OWNER_BLOCKED' \
+    && [ "$still_there" = yes ] \
+    && printf '%s' "$s0" | grep -q 'blocked=false' \
+    && printf '%s' "$u_ok" | grep -q 'Success' \
+    && [ "$gone" = yes ]; then
+    st=PASS
+  fi
+  result B14-PM-BLOCK-LAB "$st" 0 "set(true) recusa com DELETE_FAILED_OWNER_BLOCKED e set(false) desinstala com Success" \
+    "set_true=$s1 uninst_blocked=$u_blocked still=$still_there set_false=$s0 uninst_ok=$u_ok gone=$gone"
+}
+
+b14_self_protected() {
+  CUR=$RES
+  step "B14 verificação do bloqueio nativo ativo no próprio RelapseGuard (sem Device Owner)"
+  reconcile; sleep 2
+  pm_sup=$(sed -n 's/^    "pm_uninstall_block_supported": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  pm_blk=$(sed -n 's/^    "pm_uninstall_blocked": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  h_get=$(pm_block_call get "$APP" 0 | tr '\n' ' ')
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$pm_sup" = true ] && [ "$pm_blk" = true ] && printf '%s' "$h_get" | grep -q 'blocked=true' && [ "$has_do" = no ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-SELF-PROTECTED "$st" 0 "pm_uninstall_blocked=true sem Device Owner e essenciais preservados" \
+    "supported=${pm_sup:-none} blocked=${pm_blk:-none} helper=$h_get device_owner=$has_do essential_suspended=${ess_bad:-none}"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1380,6 +1440,7 @@ expected() {
     m1m2close) echo "B09-SPLIT-COMMIT B09-SPLIT-RESTORE B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE B13-STORAGE-BAK" ;;
     localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
     b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
+    b14pm) echo "B14-PM-BLOCK-LAB B14-SELF-PROTECTED" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1423,8 +1484,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1462,6 +1523,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; b14_admin_coexist; a10_vault_ok; b11_web_quic; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14pm ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b14_pm_block_lab; b14_self_protected; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

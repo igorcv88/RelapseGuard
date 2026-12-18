@@ -148,6 +148,8 @@ object StatusFile {
                     .put("backup_intact", s.backupIntact)
                     .put("boot_id_source", s.bootIdSource)
                     .put("uninstall_protection_active", s.uninstallProtectionActive)
+                    .put("pm_uninstall_block_supported", s.pmUninstallBlockSupported ?: JSONObject.NULL)
+                    .put("pm_uninstall_blocked", s.pmUninstallBlocked)
                     .put("uninstall_stage", s.uninstallStage.name)
                     .put("admin_disabled_unexpectedly", s.adminDisabledUnexpectedly)
                     .put("vault_ok", s.vaultOk)

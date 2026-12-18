@@ -153,7 +153,7 @@ class Registry:
 
     _HEALTH_KEYS = frozenset({
         "agent_mode", "root", "admin", "a11y", "storage",
-        "install_epoch", "boot_seq", "uninstall_stage", "lifecycle",
+        "install_epoch", "boot_seq", "uninstall_stage", "lifecycle", "pm_block",
     })
 
     def accept_ack(self, e: envelope.Envelope) -> str:

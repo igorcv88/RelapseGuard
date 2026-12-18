@@ -99,6 +99,8 @@ data class Snapshot(
     val bootIdSource: String = "unknown",
     /** B14/A10: proteção contra desinstalação e cofre persistente AEAD. */
     val uninstallProtectionActive: Boolean = false,
+    val pmUninstallBlockSupported: Boolean? = null,
+    val pmUninstallBlocked: Boolean = false,
     val uninstallStage: UninstallStage = UninstallStage.PROTECTED,
     val adminDisabledUnexpectedly: Boolean = false,
     val vaultOk: Boolean = false,
@@ -125,7 +127,7 @@ class Enforcer private constructor(private val app: Context) {
     private val repo = StateRepository(app)
     private val syncStore = SyncStore(app)
     private val clock = DeviceClock(app)
-    private val root = RootGateway(app.packageName)
+    private val root = RootGateway(app.packageName, app.applicationInfo.sourceDir)
     private val placeholders = PlaceholderFactory(app)
     private var lastWeb: Set<String>? = null
     @Volatile private var downloadBlocked: Set<String> = emptySet()
@@ -142,6 +144,9 @@ class Enforcer private constructor(private val app: Context) {
     @Volatile private var experimentalDueElapsed: Long = -1L
     @Volatile private var experimentalApplyRecorded: Boolean = false
     @Volatile private var adminDisabledUnexpectedly: Boolean = false
+    @Volatile private var pmUninstallBlockSupported: Boolean? = null
+    @Volatile private var pmUninstallBlocked: Boolean = false
+    @Volatile private var pmBlockReversibilityVerified: Boolean = false
     @Volatile private var vaultOk: Boolean = false
     @Volatile private var vaultGeneration: Long = 0L
     @Volatile private var installEpoch: Int = 1
@@ -173,6 +178,44 @@ class Enforcer private constructor(private val app: Context) {
     private fun isAdminActive(): Boolean = runCatching {
         app.getSystemService(DevicePolicyManager::class.java).isAdminActive(GuardAdminReceiver.componentName(app))
     }.getOrDefault(false)
+
+    /**
+     * B14: garante a flag nativa `blockUninstall` no `PackageManagerService` com portão de
+     * reversibilidade comprovada (testa `set(true) -> set(false) -> set(true)` antes de manter
+     * o bloqueio ativo, eliminando risco de auto-lockout).
+     */
+    private fun ensureSelfPmUninstallBlock() {
+        val cur = root.getPmUninstallBlocked(app.packageName, 0)
+        if (!cur.supported) {
+            pmUninstallBlockSupported = false
+            pmUninstallBlocked = false
+            return
+        }
+        if (cur.blocked) {
+            pmUninstallBlockSupported = true
+            pmUninstallBlocked = true
+            pmBlockReversibilityVerified = true
+            return
+        }
+        if (!pmBlockReversibilityVerified) {
+            val s1 = root.setPmUninstallBlocked(app.packageName, true, 0)
+            if (!s1.supported || !s1.blocked) {
+                pmUninstallBlockSupported = false
+                pmUninstallBlocked = false
+                return
+            }
+            val s0 = root.setPmUninstallBlocked(app.packageName, false, 0)
+            if (!s0.supported || s0.blocked) {
+                pmUninstallBlockSupported = false
+                pmUninstallBlocked = s0.blocked
+                return
+            }
+            pmBlockReversibilityVerified = true
+        }
+        val finalRes = root.setPmUninstallBlocked(app.packageName, true, 0)
+        pmUninstallBlockSupported = finalRes.supported
+        pmUninstallBlocked = finalRes.supported && finalRes.blocked
+    }
 
     private fun trustedPlaceholderCerts(ourCurrentCert: String?): Set<String> =
         ownedPlaceholderCerts + setOfNotNull(ourCurrentCert?.lowercase())
@@ -485,6 +528,12 @@ class Enforcer private constructor(private val app: Context) {
             webRules = webRulesCount,
         )
         if (canUnlock) {
+            val pmRelease = runCatching { root.setPmUninstallBlocked(app.packageName, false, 0) }.getOrNull()
+            if (pmRelease != null && pmRelease.supported && pmRelease.blocked) {
+                publish(message = "Falha ao liberar bloqueio nativo do PackageManager; proteção mantida")
+                return@execute
+            }
+            pmUninstallBlocked = false
             val unlocked = afterState.copy(lifecycle = afterState.lifecycle.markUninstallUnlocked(clock.now().wallMs))
             repo.save(unlocked)
             persistToVault(unlocked, runCatching { placeholders.ourCertSha256() }.getOrNull(), cleanPrepared = true)
@@ -492,7 +541,7 @@ class Enforcer private constructor(private val app: Context) {
                 app.getSystemService(DevicePolicyManager::class.java).removeActiveAdmin(GuardAdminReceiver.componentName(app))
             }
             adminDisabledUnexpectedly = false
-            publish(message = "Limpeza concluída e verificada — pronto para desinstalar (janela de 15 min)")
+            publish(message = "Limpeza concluída e proteção de desinstalação liberada por 15 min — pronto para desinstalar")
             reconcile("uninstall-unlocked")
         } else {
             publish(
@@ -595,6 +644,11 @@ class Enforcer private constructor(private val app: Context) {
                     },
                     "install_epoch" to snapNow.installEpoch,
                     "uninstall_stage" to snapNow.uninstallStage.name.lowercase(),
+                    "pm_block" to when {
+                        snapNow.pmUninstallBlocked -> "ok"
+                        snapNow.pmUninstallBlockSupported == false -> "unsupported"
+                        else -> "inactive"
+                    },
                 )
                 val (sync2, ack) = core.ack(syncStore.state(), inb.seq, cov, System.currentTimeMillis(), health)
                 syncStore.save(sync2)
@@ -864,6 +918,15 @@ class Enforcer private constructor(private val app: Context) {
 
         if (!deactivated && !s.policy.detectorDesiredEnabled && detectorEnabled()) {
             runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) }
+        }
+        if (!deactivated && s.lifecycle.stage(now.wallMs) != UninstallStage.UNINSTALL_UNLOCKED) {
+            runCatching { ensureSelfPmUninstallBlock() }
+        } else {
+            runCatching {
+                val st = root.getPmUninstallBlocked(app.packageName, 0)
+                pmUninstallBlockSupported = st.supported
+                pmUninstallBlocked = st.supported && st.blocked
+            }
         }
 
         timing.mark("inventory")
@@ -1215,6 +1278,8 @@ class Enforcer private constructor(private val app: Context) {
         backupIntact = repo.backupIntact(),
         bootIdSource = clock.bootIdSource,
         uninstallProtectionActive = isAdminActive(),
+        pmUninstallBlockSupported = pmUninstallBlockSupported,
+        pmUninstallBlocked = pmUninstallBlocked,
         uninstallStage = s.lifecycle.stage(now.wallMs),
         adminDisabledUnexpectedly = adminDisabledUnexpectedly,
         vaultOk = vaultOk,

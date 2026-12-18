@@ -11,7 +11,7 @@ import java.util.concurrent.TimeUnit
  * um comando fixo e os únicos parâmetros variáveis são package IDs validados por regex, ids
  * numéricos e arquivos do próprio app. Nada aqui lê ou registra conteúdo de apps.
  */
-class RootGateway(private val ownPackage: String) {
+class RootGateway(private val ownPackage: String, private val ownApkPath: String = "") {
     class RootUnavailable(msg: String, cause: Throwable? = null) : Exception(msg, cause)
 
     /**
@@ -227,6 +227,33 @@ class RootGateway(private val ownPackage: String) {
         if (!COMPONENT.matches(component)) return false
         val out = run("dpm set-active-admin --user 0 '$component'")
         return "success" in out.lowercase()
+    }
+
+    /** B14: resultado da leitura/alteração da flag nativa `blockUninstall` no `PackageManagerService`. */
+    data class PmUninstallBlockStatus(val supported: Boolean, val blocked: Boolean, val detail: String = "")
+
+    fun getPmUninstallBlocked(packageName: String, userId: Int = 0): PmUninstallBlockStatus =
+        runPmUninstallBlock("get", packageName, userId, null)
+
+    fun setPmUninstallBlocked(packageName: String, blocked: Boolean, userId: Int = 0): PmUninstallBlockStatus =
+        runPmUninstallBlock("set", packageName, userId, blocked)
+
+    private fun runPmUninstallBlock(op: String, packageName: String, userId: Int, blocked: Boolean?): PmUninstallBlockStatus {
+        require(PackageTarget.PACKAGE.matches(packageName) && userId >= 0)
+        val apk = ownApkPath
+        if (apk.isEmpty() || !apk.endsWith(".apk") || '\'' in apk || '"' in apk || '$' in apk || '`' in apk) {
+            return PmUninstallBlockStatus(false, false, "invalid_apk_path")
+        }
+        val argBool = if (blocked != null) " $blocked" else ""
+        val cls = PmUninstallBlockHelper::class.java.name
+        val out = run("CLASSPATH='$apk' /system/bin/app_process /system/bin $cls $op $packageName $userId$argBool")
+        val okLine = out.lineSequence().firstOrNull { it.startsWith("@@ok ") }
+        if (okLine != null) {
+            val isBlocked = "blocked=true" in okLine
+            return PmUninstallBlockStatus(supported = true, blocked = isBlocked, detail = okLine)
+        }
+        val errLine = out.lineSequence().firstOrNull { it.startsWith("@@err ") } ?: out.trim().take(120)
+        return PmUninstallBlockStatus(supported = false, blocked = false, detail = errLine)
     }
 
     /** A10: leitura bruta do cofre persistente fora do sandbox do APK (`/data/adb/relapseguard-vault`). */
