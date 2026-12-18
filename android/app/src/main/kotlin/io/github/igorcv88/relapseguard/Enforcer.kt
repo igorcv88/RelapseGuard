@@ -87,6 +87,7 @@ data class Snapshot(
     val storageRecovered: Boolean = false,
     val storageFault: Boolean = false,
     val backupIntact: Boolean = false,
+    val bootIdSource: String = "unknown",
     /** Modo experimental de 2 min (vazio/desarmado em builds estáveis). */
     val experimentalTest: ExperimentalDetectorTest = ExperimentalDetectorTest(),
     val experimentalRemainingMs: Long = 0L,
@@ -983,6 +984,7 @@ class Enforcer private constructor(private val app: Context) {
         storageRecovered = repo.storageRecovered,
         storageFault = repo.storageFault,
         backupIntact = repo.backupIntact(),
+        bootIdSource = clock.bootIdSource,
         experimentalTest = s.experimentalTest,
         experimentalRemainingMs = s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD),
     )

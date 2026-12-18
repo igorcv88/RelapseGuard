@@ -145,7 +145,8 @@ object StatusFile {
                     .put("watchdog_restarts", EventStats.watchdogRestarts.get())
                     .put("storage_recovered", s.storageRecovered)
                     .put("storage_fault", s.storageFault)
-                    .put("backup_intact", s.backupIntact),
+                    .put("backup_intact", s.backupIntact)
+                    .put("boot_id_source", s.bootIdSource),
             )
         val f = AtomicFile(java.io.File(context.createDeviceProtectedStorageContext().filesDir, NAME))
         val out = f.startWrite()

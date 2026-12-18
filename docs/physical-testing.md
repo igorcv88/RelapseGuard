@@ -130,6 +130,20 @@ Como funciona:
 
 O resultado é sempre `INCONCLUSIVE` (observação), e o placeholder é removido ao fim.
 
+## Modo curto `localclose` (protocolo 9, ~3–4 min)
+
+Fecha exclusivamente as pendências locais restantes do Android sem repetir `B09-SPLIT`, `b07cap`, `phcost` nem testes do Instagram já aprovados:
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh localclose"
+```
+
+Casos executados:
+- `B04-U150-INSTALL`: testa projeção/instalação e suspensão na Pasta Segura (destrave a Pasta Segura antes de executar).
+- `B11-WEB-QUIC` + `B11-WEB-QUIC-RESTORE`: valida regras `rg_web` (IPv4/IPv6 + fallback seletivo UDP 443 por UID) e remoção seletiva de `example.org` preservando o bloqueio permanente `DATING` quando ativo.
+- `A03-CLOCK-BOOTID`: confirma `boot_id_source=kernel_boot_id`, `exact_alarm=true`, `battery_exempt=true`, `storage_fault=false` e `agent_mode=ACTIVE`.
+- `B13-STORAGE-BAK`: confirma integridade do backup de estado e preservação de serviços essenciais.
+
 ## Modo consolidado `m1m2close` (protocolo 8)
 
 Valida em uma única execução curta os itens novos sem repetir matrizes já aprovadas (`b07cap`/`phcost`):

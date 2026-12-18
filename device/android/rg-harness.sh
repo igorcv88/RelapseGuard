@@ -22,6 +22,10 @@
 #   m1m2close  consolidado (protocolo 8, ~6-8 min): B09-SPLIT-COMMIT (multi-APK base+split),
 #              B04-U150-INSTALL (Pasta Segura/usuário 150), B11-WEB-QUIC (regras rg_web + fallback
 #              seletivo UDP 443 por UID de navegador) e B13-STORAGE-BAK (backup de estado + essenciais).
+#   localclose curto (protocolo 9, ~3-4 min): fecha exclusivamente as pendências locais restantes sem
+#              repetir B09-SPLIT nem Instagram — B04-U150-INSTALL (Pasta Segura destravada),
+#              B11-WEB-QUIC + B11-WEB-QUIC-RESTORE (restauração seletiva preservando DATING),
+#              A03-CLOCK-BOOTID (boot_id do kernel + saúde temporal) e B13-STORAGE-BAK.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -177,7 +181,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=8
+HARNESS_PROTOCOL=9
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1243,10 +1247,17 @@ b11_web_quic() {
     "v4=$v4_jump v6=$v6_jump quic_rules=$quic_cnt quic_flag=$q_flag target_rc=$t_rc control_rc=$c_rc"
   wait_expiry >/dev/null
   sleep 2
-  clean_v4=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
-  clean_v6=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
-  result B11-WEB-QUIC-RESTORE "$([ "$clean_v4" = clean ] && [ "$clean_v6" = clean ] && echo PASS || echo FAIL)" 0 \
-    "cadeia rg_web removida após expiração" "v4=$clean_v4 v6=$clean_v6"
+  if jget blocked | grep -q 'DATING'; then
+    ex_left=$(iptables -w -S rg_web 2>/dev/null | grep -c "$TEST_DOMAIN")
+    c2_rc=0; timeout 10 curl -sk --max-time 6 "https://$TEST_DOMAIN/" -o /dev/null 2>/dev/null || c2_rc=$?
+    result B11-WEB-QUIC-RESTORE "$([ "$ex_left" -eq 0 ] && [ "$c2_rc" -eq 0 ] && echo PASS || echo FAIL)" 0 \
+      "domínio de teste removido de rg_web preservando bloqueio permanente DATING" "test_domain_rules=$ex_left test_curl_rc=$c2_rc"
+  else
+    clean_v4=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+    clean_v6=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+    result B11-WEB-QUIC-RESTORE "$([ "$clean_v4" = clean ] && [ "$clean_v6" = clean ] && echo PASS || echo FAIL)" 0 \
+      "cadeia rg_web removida após expiração" "v4=$clean_v4 v6=$clean_v6"
+  fi
 }
 
 b13_storage_bak() {
@@ -1264,6 +1275,21 @@ b13_storage_bak() {
   [ "$has_bak" = yes ] && [ "$bak_flag" = true ] && [ -z "$ess_bad" ] || st=FAIL
   result B13-STORAGE-BAK "$st" 0 "backup de estado íntegro e serviços essenciais preservados" \
     "backup_file=$has_bak backup_intact=$bak_flag essential_suspended=${ess_bad:-none}"
+}
+
+a03_clock_bootid() {
+  CUR=$RES
+  step "A03 integridade temporal (boot_id do kernel, alarme exato, isenção de bateria, storage_fault=false)"
+  reconcile; sleep 2
+  boot_src=$(sed -n 's/^    "boot_id_source": "\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ex_alarm=$(sed -n 's/^    "exact_alarm": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  bat_ex=$(sed -n 's/^    "battery_exempt": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  st_fault=$(sed -n 's/^    "storage_fault": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ag_mode=$(jget agent_mode)
+  st=PASS
+  [ "$boot_src" = kernel_boot_id ] && [ "$ex_alarm" = true ] && [ "$bat_ex" = true ] && [ "$st_fault" = false ] && [ "$ag_mode" = ACTIVE ] || st=FAIL
+  result A03-CLOCK-BOOTID "$st" 0 "boot_id do kernel ativo, alarme exato e bateria isenta, sem falha de armazenamento" \
+    "boot_id_source=${boot_src:-none} exact_alarm=${ex_alarm:-none} battery_exempt=${bat_ex:-none} storage_fault=${st_fault:-none} agent_mode=${ag_mode:-none}"
 }
 
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
@@ -1307,6 +1333,7 @@ expected() {
     igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     m1pend) echo "B1-06 B09-SESSION-COMMIT B09-SESSION-RESTORE" ;;
     m1m2close) echo "B09-SPLIT-COMMIT B09-SPLIT-RESTORE B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE B13-STORAGE-BAK" ;;
+    localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1350,8 +1377,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1379,6 +1406,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; b09_split_commit; b04_u150_install; b11_web_quic; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = localclose ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b04_u150_install; b11_web_quic; a03_clock_bootid; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

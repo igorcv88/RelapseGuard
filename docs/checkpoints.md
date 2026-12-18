@@ -1,5 +1,32 @@
 # Checkpoints
 
+## Android M1/M2 (`dev/android-m1-closure`) — 18/12/2026 · aprovação física `0.5.0-exp` (Instagram real E2E + Play Store/App Manager + `m1m2close`)
+
+**Commit validado:** `953daa1` (`0.5.0-exp`, `versionCode=6`, CI verde nos 3 jobs, run `50378891270`).
+
+**Feito.**
+- Blocos C1–C8: `Countdown` soberano no mesmo boot (`elapsedRealtime` + `/proc/sys/kernel/random/boot_id`), `PolicyStore` com concorrência/cancelamento/carências universais de 48 h + `AgentLifecycle` (desativação voluntária local), `SurfaceClassifier` + `CandidateExtractor` anti-ambiguidade + modo experimental de 2 min isolado por `BuildConfig.EXPERIMENTAL_E2E_BUILD` (com limpeza automática em builds estáveis), `Enforcer.mutate()` imediato, `StateRepository` com backup atômico `.bak.json` e modo fail-safe, catálogo v2 (23 serviços), `install-existing` para perfis secundários, par split-APK, fallback seletivo UDP 443 por UID de navegador e sanitização C6.
+
+**Evidência física aprovada pelo proprietário (`0.5.0-exp`, Android 17 / SDK 37, `build_match=yes`, `fixtures_left=0`):**
+- **Instagram real (modo experimental de 120 s):**
+  - Exposição passiva ao perfil cadastrado durante a rolagem do feed → **PASS** (zero falsos positivos).
+  - Abertura deliberada do perfil pelo feed → **PASS** (acionamento efetivo do bloqueio).
+  - Pesquisa pelo username no Direct e abertura de conversa → **PASS** (acionamento efetivo do bloqueio; latência adicional ~1–2 s no Direct aceita pelo proprietário; sem otimizações desnecessárias nem LSPosed).
+  - Expiração automática da sessão experimental de 120 s e restauração normal do Instagram → **PASS** (política permanente de relacionamento preservada).
+- **Instalação real de apps de relacionamento (`datingAlwaysBlocked` ativo):**
+  - Tentativas de instalação pela Play Store e pelo App Manager recusadas/bloqueadas sem sucesso → **PASS** (estados visuais variáveis da Play Store não comprometeram a proteção e não motivam alteração na arquitetura de placeholders).
+- **Harness `m1m2close` (protocolo 8):**
+  - `B09-SPLIT-COMMIT` **PASS** (110 ms, `INSTALL_FAILED_VERSION_DOWNGRADE`, placeholder intacto) e `B09-SPLIT-RESTORE` **PASS**.
+  - `B11-WEB-QUIC` **PASS** (40 ms, `v4=yes`, `v6=yes`, `quic_rules=1`, `quic_flag=true`, `example.org` recusado `rc=6`, `example.com` preservado `rc=0`).
+  - `B13-STORAGE-BAK` **PASS** (`backup_file=yes`, `backup_intact=true`, `essential_suspended=none`).
+  - `B04-U150-INSTALL` **SKIP** (`user_150=not_running`).
+  - `B11-WEB-QUIC-RESTORE` acusou `v4=dirty v6=dirty` apenas por assert do harness quando `blocked=DATING` permanente está ativo (cadeia `rg_web` mantida para relacionamento); assert corrigido para o modo `localclose` (protocolo 9).
+- *Nota operacional registrada:* erro pontual `"Android System keeps Stopping"` não se repetiu; mantido sem investigação aprofundada por poder ser coincidente com outros serviços simultâneos.
+
+**Não validado / pendente (próxima rodada curta `localclose`, protocolo 9, sem repetir Instagram):**
+- Reconhecimento independente do compositor (`DM_COMPOSER`) e interceptação atômica pré-envio (`C05` permanece `PAR`).
+- `B04-U150-INSTALL` com Pasta Segura destravada, `B11-WEB-QUIC-RESTORE` seletivo preservando `DATING`, `A03-CLOCK-BOOTID`, e validação na UI de cancelamento de carência de 48 h e desativação voluntária local.
+
 ## Android M1 (`dev/android-m1-closure`) — 17/12/2026 · B08 remoção reconfirmada e B09 commit de sessão
 
 **Commit:** `4825620` (CI verde nos 3 jobs, run `50131561963`).

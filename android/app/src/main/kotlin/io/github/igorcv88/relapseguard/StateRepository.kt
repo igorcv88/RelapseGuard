@@ -87,16 +87,23 @@ class StateRepository(context: Context) {
 }
 
 class DeviceClock(private val context: Context) {
-    fun now(): Now = Now(
-        wallMs = System.currentTimeMillis(),
-        elapsedMs = SystemClock.elapsedRealtime(),
-        bootId = readKernelBootId() ?: ("boot-" + Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)),
-        trustedWallMs = try {
-            SystemClock.currentNetworkTimeClock().millis()
-        } catch (_: DateTimeException) {
-            null
-        },
-    )
+    @Volatile var bootIdSource: String = "unknown"
+        private set
+
+    fun now(): Now {
+        val kernelId = readKernelBootId()
+        bootIdSource = if (kernelId != null) "kernel_boot_id" else "boot_count"
+        return Now(
+            wallMs = System.currentTimeMillis(),
+            elapsedMs = SystemClock.elapsedRealtime(),
+            bootId = kernelId ?: ("boot-" + Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)),
+            trustedWallMs = try {
+                SystemClock.currentNetworkTimeClock().millis()
+            } catch (_: DateTimeException) {
+                null
+            },
+        )
+    }
 
     private fun readKernelBootId(): String? = try {
         File("/proc/sys/kernel/random/boot_id").readText().trim().takeIf { it.isNotEmpty() }
