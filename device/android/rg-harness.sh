@@ -1152,14 +1152,14 @@ b09_session_commit() {
 b09_split_commit() {
   CUR=$RES
   step "B09 commit multi-APK (base + split) contra placeholder"
-  if [ ! -f "$HERE/lab-target-split.apk" ]; then
-    result B09-SPLIT-COMMIT SKIP 0 "fixture split presente" "lab-target-split.apk ausente" "artefato sem split"
+  if [ ! -f "$HERE/lab-target-split.apk" ] || [ ! -f "$HERE/lab-target-split-base.apk" ]; then
+    result B09-SPLIT-COMMIT SKIP 0 "fixture split presente" "lab-target-split*.apk ausente" "artefato sem split"
     return
   fi
   baseline
   start_test 2 "$LAB_T"
   if lat=$(wait_for 35 is_placeholder "$LAB_T"); then
-    cp "$HERE/lab-target.apk" "$WORK/base.apk" && chmod 644 "$WORK/base.apk"
+    cp "$HERE/lab-target-split-base.apk" "$WORK/base.apk" && chmod 644 "$WORK/base.apk"
     cp "$HERE/lab-target-split.apk" "$WORK/split.apk" && chmod 644 "$WORK/split.apk"
     sz1=$(wc -c < "$WORK/base.apk" | tr -d ' ')
     sz2=$(wc -c < "$WORK/split.apk" | tr -d ' ')

@@ -161,9 +161,11 @@ jobs:
           cp android/fixture/build/outputs/apk/social/debug/fixture-social-debug.apk dist/lab-social.apk
           cp android/fixture/build/outputs/apk/highver/debug/fixture-highver-debug.apk dist/lab-highver.apk
           cp android/fixture/build/outputs/apk/controlv2/debug/fixture-controlv2-debug.apk dist/lab-controlv2.apk
-          # B09: gera split APK sintético mínimo assinado com a mesma chave debug da fixture target.
+          # B09: gera par multi-APK sintético (base + split) assinado com a mesma chave de teste.
           BT="$ANDROID_HOME/build-tools/36.0.0"
           SPLIT_DIR=$(mktemp -d)
+          keytool -genkeypair -keystore "$SPLIT_DIR/split.jks" -storepass android -keypass android \
+            -alias splitlab -keyalg RSA -keysize 2048 -validity 365 -dname "CN=RelapseGuard Lab Split"
           cat > "$SPLIT_DIR/AndroidManifest.xml" <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android"
               package="io.github.igorcv88.relapseguard.lab.target"
@@ -173,7 +175,9 @@ jobs:
           </manifest>
           EOF
           "$BT/aapt2" link -o "$SPLIT_DIR/split.unsigned.apk" -I "$ANDROID_HOME/platforms/android-36/android.jar" --manifest "$SPLIT_DIR/AndroidManifest.xml"
-          "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out dist/lab-target-split.apk "$SPLIT_DIR/split.unsigned.apk"
+          "$BT/zipalign" -f 4 "$SPLIT_DIR/split.unsigned.apk" "$SPLIT_DIR/split.aligned.apk"
+          "$BT/apksigner" sign --ks "$SPLIT_DIR/split.jks" --ks-pass pass:android --key-pass pass:android --ks-key-alias splitlab --out dist/lab-target-split.apk "$SPLIT_DIR/split.aligned.apk"
+          "$BT/apksigner" sign --ks "$SPLIT_DIR/split.jks" --ks-pass pass:android --key-pass pass:android --ks-key-alias splitlab --out dist/lab-target-split-base.apk dist/lab-target.apk
           rm -rf "$SPLIT_DIR"
           # H05: identidade do build para o preflight do harness (versão, hash, commit, protocolo).
           apk=$(ls dist/RelapseGuard-*.apk)
