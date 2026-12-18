@@ -1,5 +1,18 @@
 # Checkpoints
 
+## Android M1 (`dev/android-m1-closure`) — 18/12/2026 · fechamento `localclose` (Pasta Segura `user 150` + `boot_id`) e Adendo P0 (`B14`/`A10`)
+
+**Commit validado:** `5d36687` (`0.5.0-exp`, protocolo 9, CI verde nos 3 jobs, run `50393707077`).
+
+**Evidência física (`localclose`, `user_150=running`, `blocked=DATING`, `build_match=yes`, `fixtures_left=0`):**
+- `B04-U150-INSTALL` **PASS** (80 ms): `cmd package install-existing --user 150` projetou a fixture na Pasta Segura/Knox (`installed for user: 150`), placeholder presente em `user 0` e `user 150`, e suspensão efetiva no usuário 150 (`suspended150=yes`).
+- `A03-CLOCK-BOOTID` **PASS**: `boot_id_source=kernel_boot_id`, `exact_alarm=true`, `battery_exempt=true`, `storage_fault=false`, `agent_mode=ACTIVE`.
+- `B11-WEB-QUIC` **PASS** (30 ms): `v4=yes`, `v6=yes`, `quic_rules=1`, `quic_flag=true`, `example.org` recusado (`rc=6`), `example.com` preservado (`rc=0`).
+- `B13-STORAGE-BAK` **PASS**: `backup_file=yes`, `backup_intact=true`, `essential_suspended=none`.
+- `B11-WEB-QUIC-RESTORE` reportou `v4=dirty v6=dirty` por bug de 1 linha no harness (`jget blocked` não casava array JSON multi-linha com `"DATING"`, caindo no ramo que esperava `rg_web` ausente); corrigido em `rg-harness.sh`.
+
+**Adendo P0 incluído no backlog (`B14` e `A10`):** proteção contra desinstalação direta do RelapseGuard e continuidade de estado pós-reinstalação (backup AEAD + tratamento de perda de chaves do AndroidKeyStore). Avaliação investigativa/arquitetural encaminhada ao Carbon antes de implementar mudanças administrativas.
+
 ## Android M1/M2 (`dev/android-m1-closure`) — 18/12/2026 · aprovação física `0.5.0-exp` (Instagram real E2E + Play Store/App Manager + `m1m2close`)
 
 **Commit validado:** `953daa1` (`0.5.0-exp`, `versionCode=6`, CI verde nos 3 jobs, run `50378891270`).

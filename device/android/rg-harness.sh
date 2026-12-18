@@ -1247,7 +1247,7 @@ b11_web_quic() {
     "v4=$v4_jump v6=$v6_jump quic_rules=$quic_cnt quic_flag=$q_flag target_rc=$t_rc control_rc=$c_rc"
   wait_expiry >/dev/null
   sleep 2
-  if jget blocked | grep -q 'DATING'; then
+  if grep -q '"DATING"' "$STATUS" 2>/dev/null; then
     ex_left=$(iptables -w -S rg_web 2>/dev/null | grep -c "$TEST_DOMAIN")
     c2_rc=0; timeout 10 curl -sk --max-time 6 "https://$TEST_DOMAIN/" -o /dev/null 2>/dev/null || c2_rc=$?
     result B11-WEB-QUIC-RESTORE "$([ "$ex_left" -eq 0 ] && [ "$c2_rc" -eq 0 ] && echo PASS || echo FAIL)" 0 \
