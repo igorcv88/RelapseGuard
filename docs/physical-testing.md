@@ -130,13 +130,23 @@ Como funciona:
 
 O resultado é sempre `INCONCLUSIVE` (observação), e o placeholder é removido ao fim.
 
+## Modo consolidado `m1m2close` (protocolo 8)
+
+Valida em uma única execução curta os itens novos sem repetir matrizes já aprovadas (`b07cap`/`phcost`):
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh m1m2close"
+```
+
+Casos executados:
+- `B09-SPLIT-COMMIT`: sessão multi-APK (`lab-target.apk` + `lab-target-split.apk`) recusada pelo placeholder antes do commit, seguida de remoção na expiração (`B09-SPLIT-RESTORE`).
+- `B04-U150-INSTALL`: se o usuário 150 (Pasta Segura) estiver em execução, testa projeção/instalação e suspensão da fixture no usuário 150 e registra o comportamento real do container Knox.
+- `B11-WEB-QUIC`: verifica regras `rg_web` (IPv4/IPv6), fallback seletivo de UDP 443 restrito aos UIDs de navegadores instalados, recusa de `example.org`, preservação de `example.com` e limpeza completa na restauração.
+- `B13-STORAGE-BAK`: verifica integridade da cópia de segurança do estado e preservação de serviços essenciais.
+
 ## Limites conhecidos
 
-- **Web (B3):**
-  - bloqueio por nome no SNI TLS e no DNS em texto claro, sem decifrar tráfego e sem bloquear IPs compartilhados;
-  - QUIC (UDP 443) e ECH escondem o SNI;
-  - por isso a cobertura WEB é no máximo `DEGRADED`;
-  - DNS cifrado (Private DNS/DoH) não é visto, mas o SNI continua visível.
-- **Domínios curtos:** a regra de subdomínio casa a substring `.dominio` no SNI. Um host que contenha essa sequência seguida de outros caracteres também é recusado.
-- **Detector:** depende do que a Accessibility expõe na versão instalada do Instagram. Não intercepta antes do envio (C05 pendente). Desativar o serviço de acessibilidade desliga o detector; o estado aparece na UI e no `status.json`.
-- **Download:** sessões do PackageInstaller que declaram um pacote bloqueado são abandonadas assim que aparecem. Bytes baixados antes da criação da sessão, e instaladores que não declaram o pacote, não são cobertos. Por isso `DOWNLOAD` fica no máximo `DEGRADED`. O modo `play` mostra se a Play Store declara o pacote.
+- **Web (B11):** filtragem seletiva por domínio na camada monitorada (sem interceptação TLS nem bloqueio amplo de IPs compartilhados); a cobertura WEB é declarada como parcial (`DEGRADED`).
+- **Domínios curtos:** a regra de subdomínio casa a substring `.dominio` no SNI.
+- **Detector (C03–C05):** depende dos metadados estruturais expostos pela acessibilidade na versão instalada do Instagram. Diferencia reconhecimento antecipado do compositor (`ContextKind.COMPOSE`), acionamento da proteção e intervenção atômica anterior ao envio (esta última não é garantida sem mecanismo de interceptação no app alvo). Indisponibilidade do serviço de acessibilidade aparece na UI e no `status.json`.
+- **Download (B10):** sessões do PackageInstaller que declaram um pacote bloqueado são abandonadas assim que aparecem; transferência anterior à abertura da sessão ou sem declaração do pacote mantém `DOWNLOAD` como parcial (`DEGRADED`).

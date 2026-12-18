@@ -84,13 +84,36 @@ class RootGateway(private val ownPackage: String) {
 
     fun unsuspend(targets: Set<PackageTarget>) = setSuspended(targets, false)
 
+    data class PlaceholderInstallResult(
+        val installedUser0: Boolean,
+        val secondaryStatus: Map<Int, String> = emptyMap(),
+    )
+
     /** Instala um placeholder assinado pelo app para todos os usuários. */
-    fun installPlaceholder(apk: File, packageName: String): Boolean {
+    fun installPlaceholder(apk: File, packageName: String): Boolean =
+        installPlaceholderForUsers(apk, packageName, emptyList()).installedUser0
+
+    /**
+     * B04/B07: instala o placeholder no usuário 0 e projeta para perfis secundários ativos
+     * (ex.: Pasta Segura / usuário 150) via `install-existing --user <uid>`, registrando se o
+     * container aceitou ou recusou a projeção (sem mascarar limitação Knox).
+     */
+    fun installPlaceholderForUsers(apk: File, packageName: String, secondaryUsers: List<Int>): PlaceholderInstallResult {
         require(PackageTarget.PACKAGE.matches(packageName) && packageName != ownPackage)
         require(apk.canonicalPath.contains("/$ownPackage/") && apk.name.matches(Regex("^ph-[A-Za-z0-9_.]+\\.apk$")))
         val tmp = "/data/local/tmp/rg-${apk.name}"
         val out = run("cat '${apk.canonicalPath}' > '$tmp' && chmod 644 '$tmp' && cmd package install --user all '$tmp'; rm -f '$tmp'")
-        return out.lineSequence().any { it.trim() == "Success" }
+        val ok0 = out.lineSequence().any { it.trim() == "Success" }
+        if (!ok0 || secondaryUsers.isEmpty()) return PlaceholderInstallResult(ok0)
+        val sec = LinkedHashMap<Int, String>()
+        secondaryUsers.filter { it > 0 }.forEach { uid ->
+            val proj = runCatching { run("cmd package install-existing --user $uid $packageName") }.getOrDefault("")
+            sec[uid] = when {
+                "installed for user" in proj.lowercase() || proj.lineSequence().any { it.trim() == "Success" } -> "projected"
+                else -> "platform_restricted"
+            }
+        }
+        return PlaceholderInstallResult(true, sec)
     }
 
     /** Remove um pacote somente se o versionName observado for o marcador do placeholder. */

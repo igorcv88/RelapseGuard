@@ -18,16 +18,22 @@ object StatusFile {
         val o = JSONObject()
             .put("schema", 1)
             .put("app_version", BuildConfig.VERSION_NAME)
+            .put("experimental_build", BuildConfig.EXPERIMENTAL_E2E_BUILD)
             .put("reason", reason)
             .put("wall_ms", s.lastReconcileWallMs ?: 0L)
             .put("elapsed_ms", android.os.SystemClock.elapsedRealtime())
             .put("latency_ms", s.lastReconcileLatencyMs ?: -1L)
             .put("flow", if (flow is FlowStatus.Locked) "LOCKED" else "READY")
+            .put("agent_mode", s.agentMode.name)
+            .put("deactivation_grace_remaining_ms", s.deactivationGraceRemainingMs ?: JSONObject.NULL)
+            .put("applying", s.applying)
+            .put("applying_stage", s.applyingStage ?: JSONObject.NULL)
             .put("remaining_ms", (flow as? FlowStatus.Locked)?.remainingMs ?: 0L)
             .put("blocked", JSONArray(flow?.blocked?.map { it.name }?.sorted() ?: emptyList<String>()))
             .put("test_package", s.testPackage ?: JSONObject.NULL)
             .put("root", s.root ?: JSONObject.NULL)
             .put("cross_user_events", s.crossUserEvents)
+            .put("user_coverage", JSONObject(s.userCoverage.mapKeys { it.key.toString() }))
             .put("coverage", JSONObject(s.coverage.byCapability.mapKeys { it.key.name }.mapValues { it.value.name }))
             .put(
                 "targets",
@@ -62,12 +68,14 @@ object StatusFile {
                     .put("domains", JSONArray(s.webDomains.filter { it in io.github.igorcv88.relapseguard.core.WebRules.TEST_DOMAINS }.sorted()))
                     .put("domain_count", s.webDomains.size)
                     .put("rules_ok", s.webRulesOk ?: JSONObject.NULL)
-                    .put("hits", s.webHits),
+                    .put("hits", s.webHits)
+                    .put("quic_fallback_active", s.webQuicFallbackActive),
             )
             .put(
                 "detector",
                 JSONObject()
                     .put("enabled", s.detectorEnabled)
+                    .put("desired_enabled", s.policy.detectorDesiredEnabled)
                     .put("connected", DetectorStats.connectedAtElapsed > 0)
                     .put("profiles", s.profiles.count { !it.test })
                     .put("test_profiles", s.profiles.count { it.test })
@@ -81,6 +89,8 @@ object StatusFile {
                     .put("compose_signals", DetectorStats.composeSignals.get())
                     .put("triggers", DetectorStats.triggers.get())
                     .put("test_triggers", DetectorStats.testTriggers.get())
+                    .put("experimental_triggers", DetectorStats.experimentalTriggers.get())
+                    .put("management_menu_suppressed", DetectorStats.managementMenuSuppressed.get())
                     .put("duplicates", DetectorStats.duplicates.get())
                     .put("observed", DetectorStats.observed.get())
                     .put("observed_header", DetectorStats.observedHeader.get())
@@ -91,10 +101,30 @@ object StatusFile {
                     .put("ig_nodes_limit_hit", DetectorStats.igNodesLimitHit.get())
                     .put("context_invalidations", DetectorStats.contextInvalidations.get())
                     .put("disconnects", DetectorStats.disconnects.get())
+                    .put("last_surface", DetectorStats.lastSurface)
                     .put("last_decision", DetectorStats.lastDecision)
                     .put("last_observed_kind", DetectorStats.lastObservedKind)
                     .put("last_decision_latency_ms", DetectorStats.lastDecisionLatencyMs.get())
                     .put("last_trigger_to_enforce_ms", DetectorStats.lastTriggerToEnforceMs.get()),
+            )
+            .put(
+                "experimental",
+                JSONObject()
+                    .put("state", s.experimentalTest.state.name)
+                    .put("remaining_ms", s.experimentalRemainingMs)
+                    .put("target_label", s.experimentalTest.targetLabel ?: JSONObject.NULL)
+                    .put(
+                        "metrics",
+                        s.experimentalTest.lastMetrics?.let { m ->
+                            JSONObject()
+                                .put("surface", m.surface ?: JSONObject.NULL)
+                                .put("context_kind", m.contextKind ?: JSONObject.NULL)
+                                .put("decision_latency_ms", m.decisionLatencyMs)
+                                .put("protection_start_latency_ms", m.protectionStartLatencyMs)
+                                .put("effective_apply_latency_ms", m.effectiveApplyLatencyMs)
+                                .put("restore_latency_ms", m.restoreLatencyMs)
+                        } ?: JSONObject.NULL,
+                    ),
             )
             .put(
                 "sync",
@@ -112,7 +142,10 @@ object StatusFile {
                     .put("exact_alarm", context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms())
                     .put("battery_exempt", context.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName))
                     .put("watchdog_starts", EventStats.watchdogStarts.get())
-                    .put("watchdog_restarts", EventStats.watchdogRestarts.get()),
+                    .put("watchdog_restarts", EventStats.watchdogRestarts.get())
+                    .put("storage_recovered", s.storageRecovered)
+                    .put("storage_fault", s.storageFault)
+                    .put("backup_intact", s.backupIntact),
             )
         val f = AtomicFile(java.io.File(context.createDeviceProtectedStorageContext().filesDir, NAME))
         val out = f.startWrite()

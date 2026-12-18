@@ -3,17 +3,27 @@ package io.github.igorcv88.relapseguard
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import io.github.igorcv88.relapseguard.core.AgentMode
 import io.github.igorcv88.relapseguard.core.Capability
 import io.github.igorcv88.relapseguard.core.CatalogCodec
 import io.github.igorcv88.relapseguard.core.Category
-import io.github.igorcv88.relapseguard.core.CoverageReport
+import io.github.igorcv88.relapseguard.core.ContextKind
 import io.github.igorcv88.relapseguard.core.ContextSignal
+import io.github.igorcv88.relapseguard.core.Countdown
+import io.github.igorcv88.relapseguard.core.CoverageReport
 import io.github.igorcv88.relapseguard.core.CoverageStatus
 import io.github.igorcv88.relapseguard.core.Decision
 import io.github.igorcv88.relapseguard.core.EventType
+import io.github.igorcv88.relapseguard.core.ExperimentalDetectorTest
+import io.github.igorcv88.relapseguard.core.ExperimentalMetrics
+import io.github.igorcv88.relapseguard.core.ExperimentalState
 import io.github.igorcv88.relapseguard.core.FlowStatus
+import io.github.igorcv88.relapseguard.core.GrantResult
+import io.github.igorcv88.relapseguard.core.Inbound
+import io.github.igorcv88.relapseguard.core.InstagramSurface
 import io.github.igorcv88.relapseguard.core.KnownProfile
 import io.github.igorcv88.relapseguard.core.NeverSuspend
+import io.github.igorcv88.relapseguard.core.Now
 import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PersistedState
 import io.github.igorcv88.relapseguard.core.Placeholder
@@ -26,14 +36,12 @@ import io.github.igorcv88.relapseguard.core.ProfileChange
 import io.github.igorcv88.relapseguard.core.ProfileRegistry
 import io.github.igorcv88.relapseguard.core.ProposalResult
 import io.github.igorcv88.relapseguard.core.ReconcilePlanner
+import io.github.igorcv88.relapseguard.core.RecoveryVerifier
 import io.github.igorcv88.relapseguard.core.RiskCode
 import io.github.igorcv88.relapseguard.core.RiskEngine
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
-import io.github.igorcv88.relapseguard.core.GrantResult
-import io.github.igorcv88.relapseguard.core.Inbound
-import io.github.igorcv88.relapseguard.core.RecoveryVerifier
 import io.github.igorcv88.relapseguard.core.SyncCore
 import io.github.igorcv88.relapseguard.core.WebRules
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +60,9 @@ data class Snapshot(
     val policy: Policy = Policy(version = 1),
     val pendingPolicy: Policy? = null,
     val pendingEffectiveAtMs: Long? = null,
+    val pendingGraceRemainingMs: Long? = null,
+    val applying: Boolean = false,
+    val applyingStage: String? = null,
     val lastReconcileWallMs: Long? = null,
     val message: String? = null,
     val catalogPending: Int = 0,
@@ -62,11 +73,23 @@ data class Snapshot(
     val webDomains: Set<String> = emptySet(),
     val webRulesOk: Boolean? = null,
     val webHits: Long = 0,
+    val webQuicFallbackActive: Boolean = false,
     val crossUserEvents: Boolean = false,
+    val userCoverage: Map<Int, String> = emptyMap(),
     /** Perfis conhecidos: só rótulos mascarados e ids técnicos. */
     val profiles: List<KnownProfile> = emptyList(),
     val profileRemovals: Map<String, Long> = emptyMap(),
+    val profileGraceRemainingMs: Map<String, Long> = emptyMap(),
     val detectorEnabled: Boolean = false,
+    /** Fluxo legítimo de desativação voluntária e integridade de armazenamento. */
+    val agentMode: AgentMode = AgentMode.ACTIVE,
+    val deactivationGraceRemainingMs: Long? = null,
+    val storageRecovered: Boolean = false,
+    val storageFault: Boolean = false,
+    val backupIntact: Boolean = false,
+    /** Modo experimental de 2 min (vazio/desarmado em builds estáveis). */
+    val experimentalTest: ExperimentalDetectorTest = ExperimentalDetectorTest(),
+    val experimentalRemainingMs: Long = 0L,
     /** D05/A07: sincronização e custódia (sem dados pessoais). */
     val deviceId: String = "",
     val syncConfigured: Boolean = false,
@@ -96,6 +119,10 @@ class Enforcer private constructor(private val app: Context) {
 
     /** Cópia do registro para leitura na thread do detector; atualizada a cada gravação. */
     @Volatile private var profiles: ProfileRegistry = ProfileRegistry()
+    @Volatile private var experimentalCache: ExperimentalDetectorTest = ExperimentalDetectorTest()
+    @Volatile private var experimentalEventElapsed: Long = -1L
+    @Volatile private var experimentalDueElapsed: Long = -1L
+    @Volatile private var experimentalApplyRecorded: Boolean = false
     private var currentTiming: ReconcileTiming? = null
     private val risk = RiskEngine(
         monitored = catalog.enforceablePackages(setOf(Category.INSTAGRAM)) + ContextMonitor.LAB_SOCIAL,
@@ -103,7 +130,11 @@ class Enforcer private constructor(private val app: Context) {
     )
 
     init {
-        worker.execute { profiles = repo.load().profiles }
+        worker.execute {
+            val loaded = repo.load()
+            profiles = loaded.profiles
+            experimentalCache = loaded.experimentalTest.tick(clock.now(), BuildConfig.EXPERIMENTAL_E2E_BUILD)
+        }
     }
 
     /** C04: avaliação síncrona na thread do detector. Determinística e local (C06). */
@@ -113,6 +144,80 @@ class Enforcer private constructor(private val app: Context) {
     /** C06: invalida vereditos anteriores ao mudar de contexto/tela no mesmo pacote. */
     @Synchronized
     fun invalidateRiskContext(pkg: String): Int = risk.invalidatePackage(pkg)
+
+    /**
+     * C3: gatilho isolado do modo experimental de 2 minutos. Só opera em builds compiladas com
+     * `BuildConfig.EXPERIMENTAL_E2E_BUILD == true`, nunca sobre perfil pessoal real, e desarma
+     * imediatamente após um único disparo.
+     */
+    @Synchronized
+    fun tryExperimentalTrigger(
+        candidates: Set<String>,
+        surface: InstagramSurface,
+        kind: ContextKind,
+        eventElapsed: Long,
+        decisionLatencyMs: Long,
+    ): Boolean {
+        if (!BuildConfig.EXPERIMENTAL_E2E_BUILD) return false
+        val current = experimentalCache
+        if (current.state != ExperimentalState.ARMED) return false
+        val now = clock.now()
+        val next = current.tryTrigger(candidates, ProfileKey, now, experimentalBuildEnabled = true) ?: return false
+        val withMetrics = next.copy(
+            lastMetrics = ExperimentalMetrics(
+                surface = surface.name.lowercase(),
+                contextKind = kind.name.lowercase(),
+                decisionLatencyMs = decisionLatencyMs,
+            ),
+        )
+        experimentalCache = withMetrics
+        experimentalEventElapsed = eventElapsed
+        experimentalDueElapsed = SystemClock.elapsedRealtime() + ExperimentalDetectorTest.DURATION_MS
+        experimentalApplyRecorded = false
+        worker.execute {
+            mutate { s, _ ->
+                if (s.engine.sessions.isNotEmpty()) {
+                    s to "Sessão real ativa tem precedência sobre o teste experimental"
+                } else {
+                    s.copy(experimentalTest = withMetrics) to "Teste experimental (2 min) acionado (${surface.name.lowercase()})"
+                }
+            }
+            reconcile("experimental-trigger")
+        }
+        return true
+    }
+
+    fun markExperimentalProtectionStarted(eventElapsed: Long) {
+        if (!BuildConfig.EXPERIMENTAL_E2E_BUILD) return
+        val startLatency = SystemClock.elapsedRealtime() - eventElapsed
+        worker.execute {
+            val s = repo.load()
+            val m = s.experimentalTest.lastMetrics ?: return@execute
+            val updated = s.experimentalTest.copy(lastMetrics = m.copy(protectionStartLatencyMs = startLatency))
+            repo.save(s.copy(experimentalTest = updated))
+            experimentalCache = updated
+            _snapshot.value = _snapshot.value.copy(experimentalTest = updated)
+        }
+    }
+
+    fun armExperimentalTestAsync(rawProfile: String) = worker.execute {
+        mutate { s, now ->
+            val hasReal = engine(s).status(s.engine, now, s.policy) is FlowStatus.Locked
+            when (val r = s.experimentalTest.arm(rawProfile, s.profiles, ProfileKey, hasReal, BuildConfig.EXPERIMENTAL_E2E_BUILD)) {
+                is ExperimentalDetectorTest.ArmResult.Armed ->
+                    s.copy(experimentalTest = r.next) to "Teste experimental armado (${r.next.targetLabel}) — 1 execução de 2 min"
+                is ExperimentalDetectorTest.ArmResult.Rejected -> s to "Recusado: ${r.reason}"
+            }
+        }
+        reconcile("experimental-arm")
+    }
+
+    fun disarmExperimentalTestAsync() = worker.execute {
+        mutate { s, _ ->
+            s.copy(experimentalTest = s.experimentalTest.disarm()) to "Teste experimental desarmado"
+        }
+        reconcile("experimental-disarm")
+    }
 
     /**
      * C04: gatilho do detector. Perfil real inicia a sessão completa (RISK_TRIGGER/KNOWN_PROFILE);
@@ -158,6 +263,37 @@ class Enforcer private constructor(private val app: Context) {
             }
         }
         reconcile("profiles")
+    }
+
+    fun cancelProfileRemovalAsync(id: String) = worker.execute {
+        mutate { s, _ ->
+            val (reg, ok) = s.profiles.cancelRemoval(id)
+            s.copy(profiles = reg) to if (ok) "Remoção pendente cancelada" else "Nenhuma remoção pendente para este perfil"
+        }
+        reconcile("profiles")
+    }
+
+    fun cancelPendingPolicyAsync() = worker.execute {
+        mutate { s, _ ->
+            val store = PolicyStore(s.policy, s.pendingPolicy)
+            val ok = store.cancelPending()
+            s.copy(pendingPolicy = store.pending) to if (ok) "Redução pendente cancelada" else "Nenhuma redução pendente"
+        }
+        reconcile("policy-cancel")
+    }
+
+    fun requestAgentDeactivationAsync() = worker.execute {
+        mutate { s, now ->
+            s.copy(lifecycle = s.lifecycle.requestDeactivation(now)) to "Desativação voluntária agendada (carência de 48 h)"
+        }
+        reconcile("lifecycle")
+    }
+
+    fun cancelOrReactivateAgentAsync() = worker.execute {
+        mutate { s, _ ->
+            s.copy(lifecycle = s.lifecycle.cancelOrReactivate()) to "Proteção local ativa"
+        }
+        reconcile("lifecycle")
     }
 
     fun clearTestProfilesAsync() = worker.execute {
@@ -415,16 +551,35 @@ class Enforcer private constructor(private val app: Context) {
         reconcile("cross-user")
     }
 
-    private fun mutate(block: (PersistedState, io.github.igorcv88.relapseguard.core.Now) -> Pair<PersistedState, String>) {
-        val (s, msg) = block(repo.load(), clock.now())
+    private fun mutate(block: (PersistedState, Now) -> Pair<PersistedState, String>) {
+        val now = clock.now()
+        val (s, msg) = block(repo.load(), now)
         repo.save(s)
         profiles = s.profiles
-        publish(message = msg)
+        experimentalCache = s.experimentalTest
+        val flow = effectiveFlow(s, now)
+        val testPkg = if (s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE) null else s.testTargets.values.firstOrNull()
+        _snapshot.value = baseSnapshot(s, flow, testPkg, now).copy(
+            applying = true,
+            applyingStage = "iniciando aplicação",
+            message = msg,
+        )
     }
 
     private fun publish(message: String? = _snapshot.value.message) {
         _snapshot.value = _snapshot.value.copy(message = message)
     }
+
+    private fun effectiveFlow(s: PersistedState, now: Now): FlowStatus {
+        if (s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE) return FlowStatus.Ready(emptySet())
+        return engine(s).status(s.engine, now, s.policy)
+    }
+
+    private fun nextGraceMs(s: PersistedState, now: Now): Long? = listOfNotNull(
+        PolicyStore(s.policy, s.pendingPolicy).graceRemainingMs(now)?.takeIf { it > 0 },
+        s.profiles.nextGraceRemainingMs(now)?.takeIf { it > 0 },
+        s.lifecycle.graceRemainingMs(now)?.takeIf { it > 0 },
+    ).minOrNull()
 
     @Suppress("LongMethod", "CyclomaticComplexMethod")
     private fun reconcile(reason: String, queuedAt: Long = SystemClock.elapsedRealtime()) {
@@ -433,26 +588,44 @@ class Enforcer private constructor(private val app: Context) {
         currentTiming = timing
         val now = clock.now()
         var s = repo.load()
+        val wasExpRunning = s.experimentalTest.state == ExperimentalState.RUNNING
         val eng = engine(s)
         val store = PolicyStore(s.policy, s.pendingPolicy)
         store.promote(now)
         val engineState = eng.tick(s.engine, now)
         val live = engineState.sessions.map { it.event.sessionId }.toSet()
-        s = s.copy(engine = engineState, policy = store.current, pendingPolicy = store.pending, profiles = s.profiles.promote(now), testTargets = s.testTargets.filterKeys { it in live }, testDomains = s.testDomains.filterKeys { it in live })
-        repo.save(s)
+        val nextLifecycle = s.lifecycle.promote(now)
+        var nextExp = s.experimentalTest.tick(now, BuildConfig.EXPERIMENTAL_E2E_BUILD)
+        val expJustExpired = wasExpRunning && nextExp.state != ExperimentalState.RUNNING
+        s = s.copy(
+            engine = engineState,
+            policy = store.current,
+            pendingPolicy = store.pending,
+            profiles = s.profiles.promote(now),
+            testTargets = s.testTargets.filterKeys { it in live },
+            testDomains = s.testDomains.filterKeys { it in live },
+            lifecycle = nextLifecycle,
+            experimentalTest = nextExp,
+        )
+        if (!repo.storageFault) repo.save(s)
         profiles = s.profiles
+        experimentalCache = s.experimentalTest
         timing.mark("state")
-        val flow = eng.status(s.engine, now, s.policy)
-        val testPkg = s.testTargets.values.firstOrNull()
+        val deactivated = s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE
+        val flow = effectiveFlow(s, now)
+        val expRunning = !deactivated && s.experimentalTest.isRunning(now, BuildConfig.EXPERIMENTAL_E2E_BUILD)
+        val testPkg = if (deactivated) null else s.testTargets.values.firstOrNull()
 
         val inventory = try {
             root.inventory()
         } catch (e: RootGateway.RootUnavailable) {
             Log.w(TAG, "reconcile($reason): root unavailable")
             finish(
-                s, flow, testPkg, now.wallMs, t0, reason,
-                baseSnapshot(s, flow, testPkg, now.wallMs).copy(
+                s, flow, testPkg, now, t0, reason,
+                baseSnapshot(s, flow, testPkg, now).copy(
                     root = false,
+                    applying = false,
+                    applyingStage = null,
                     coverage = CoverageReport.unknown().with(Capability.EXECUTION, CoverageStatus.FAILED),
                     message = "Root indisponível: conceda acesso no KernelSU Manager (${e.message})",
                 ),
@@ -461,25 +634,33 @@ class Enforcer private constructor(private val app: Context) {
             return
         }
 
+        if (!deactivated && !s.policy.detectorDesiredEnabled && detectorEnabled()) {
+            runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) }
+        }
+
         timing.mark("inventory")
+        val effectiveBlockedForExecution = if (expRunning) flow.blocked + Category.INSTAGRAM else flow.blocked
         // Placeholders desejados: só IDs verificados do catálogo (nunca candidatos) e o pacote de teste.
-        val wantedPh = catalog.enforceablePackages(flow.blocked).filter { NeverSuspend.allows(it, app.packageName) }.toSet() +
-            listOfNotNull(testPkg)
+        // No teste experimental de 2 min o Instagram já está instalado; não instala placeholder de Instagram.
+        val wantedPh = if (deactivated) {
+            emptySet()
+        } else {
+            catalog.enforceablePackages(flow.blocked).filter { NeverSuspend.allows(it, app.packageName) }.toSet() +
+                listOfNotNull(testPkg)
+        }
         val installedAnywhere = inventory.values.flatten().toSet()
-        val candidates = desiredTargets(inventory, flow.blocked, testPkg)
+        val candidates = if (deactivated) emptySet() else desiredTargets(inventory, effectiveBlockedForExecution, testPkg)
         downloadBlocked = wantedPh
         sweepInstallSessions(wantedPh)
         val obs = observeOrNull(candidates + s.ledger.tracked, wantedPh + s.placeholders + (installedAnywhere intersect wantedPh))
-            ?: return failObserve(s, flow, testPkg, now.wallMs, t0, reason)
+            ?: return failObserve(s, flow, testPkg, now, t0, reason)
         timing.mark("observe")
         val ourCert = runCatching { placeholders.ourCertSha256() }.getOrNull()
         val identity = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.associateWith { pkg ->
             PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert)
         }
-        // Só é placeholder nosso com marcador + certificado; marcador alheio é tratado como app real.
         val phInstalled = identity.filterValues { it == PlaceholderIdentity.OURS }.keys
         val phUnclear = identity.filterValues { it == PlaceholderIdentity.INCONCLUSIVE }.keys
-        // Placeholder nunca é alvo de suspensão; inconclusivos não geram ação nem resolvem o ledger.
         val unclear = obs.inconclusive + phUnclear
         val desired = candidates.filter { it.packageName !in phInstalled && it.packageName !in unclear }.toSet()
         timing.mark("identity")
@@ -490,16 +671,44 @@ class Enforcer private constructor(private val app: Context) {
 
         var finalState = obs.suspended
         if (plan.toSuspend.isNotEmpty() || plan.toRestore.isNotEmpty() || plan.stale.isNotEmpty()) {
+            _snapshot.value = baseSnapshot(s, flow, testPkg, now).copy(
+                root = true, applying = true, applyingStage = "aplicando suspensão",
+            )
             ledger = ledger.beginSuspend(plan.toSuspend).beginRestore(plan.toRestore + plan.stale)
-            repo.save(s.copy(ledger = ledger)) // intenção persistida antes da ação
+            if (!repo.storageFault) repo.save(s.copy(ledger = ledger))
             runCatching { root.suspend(plan.toSuspend) }.onFailure { Log.w(TAG, "suspend failed") }
             runCatching { root.unsuspend(plan.toRestore) }.onFailure { Log.w(TAG, "unsuspend failed") }
             val after = observeOrNull(plan.toSuspend + plan.toRestore + plan.stale)?.suspended ?: emptyMap()
             ledger = ledger.resolve(after.filterValues { it }.keys, after.keys)
             finalState = finalState + after
         }
+        // Medição sanitizada de aplicação/restauração efetiva do modo experimental (2 min).
+        val igPkgs = catalog.enforceablePackages(setOf(Category.INSTAGRAM))
+        if (expRunning && !experimentalApplyRecorded && experimentalEventElapsed > 0) {
+            val igSuspended = desired.filter { it.packageName in igPkgs }.let { list ->
+                list.isNotEmpty() && list.all { finalState[it] == true }
+            }
+            if (igSuspended) {
+                experimentalApplyRecorded = true
+                val applyMs = SystemClock.elapsedRealtime() - experimentalEventElapsed
+                val m = nextExp.lastMetrics ?: ExperimentalMetrics()
+                nextExp = nextExp.copy(lastMetrics = m.copy(effectiveApplyLatencyMs = applyMs))
+                s = s.copy(experimentalTest = nextExp)
+                experimentalCache = nextExp
+            }
+        } else if (expJustExpired && experimentalDueElapsed > 0) {
+            val igRestored = igPkgs.none { pkg -> finalState.any { (t, susp) -> t.packageName == pkg && susp } }
+            if (igRestored) {
+                val restoreMs = (SystemClock.elapsedRealtime() - experimentalDueElapsed).coerceAtLeast(0)
+                val m = nextExp.lastMetrics ?: ExperimentalMetrics()
+                nextExp = nextExp.copy(lastMetrics = m.copy(restoreLatencyMs = restoreMs))
+                s = s.copy(experimentalTest = nextExp)
+                experimentalCache = nextExp
+                experimentalDueElapsed = -1L
+            }
+        }
         s = s.copy(ledger = ledger)
-        repo.save(s)
+        if (!repo.storageFault) repo.save(s)
         timing.mark("suspend")
 
         // B2: placeholder para alvos verificados que não estão instalados de verdade em nenhum perfil.
@@ -508,17 +717,37 @@ class Enforcer private constructor(private val app: Context) {
         val toRemove = phPlan.toRemove - unclear
         var phFinal = phInstalled
         var phFailed = emptySet<String>()
+        val secondaryUsers = inventory.keys.filter { it != 0 }.sorted()
+        val userCov = LinkedHashMap<Int, String>().apply {
+            inventory.keys.sorted().forEach { uid -> this[uid] = if (uid == 0) "covered" else "observed" }
+        }
         if (phPlan.toInstall.isNotEmpty() || toRemove.isNotEmpty()) {
             s = s.copy(placeholders = phPlan.ledgerWithIntent)
-            repo.save(s) // intenção persistida antes da ação
+            if (!repo.storageFault) repo.save(s)
             timing.flag("ph_install_count", phPlan.toInstall.size)
-            phPlan.toInstall.forEach { pkg ->
+            phPlan.toInstall.forEachIndexed { idx, pkg ->
+                _snapshot.value = baseSnapshot(s, flow, testPkg, now).copy(
+                    root = true,
+                    applying = true,
+                    applyingStage = "barreiras de instalação (${idx + 1}/${phPlan.toInstall.size})",
+                    coverage = _snapshot.value.coverage
+                        .with(Capability.EXECUTION, if (desired.all { finalState[it] == true }) CoverageStatus.APPLIED else CoverageStatus.PENDING)
+                        .with(Capability.INSTALL, CoverageStatus.PENDING),
+                )
                 timing.flag("ph_apk_reused", placeholders.isBuilt(pkg))
                 val apk = runCatching { placeholders.build(pkg) }.getOrNull()
                 timing.mark("ph_build_sign")
-                val ok = apk != null && runCatching { root.installPlaceholder(apk, pkg) }.getOrDefault(false)
+                val installRes = if (apk != null) {
+                    runCatching { root.installPlaceholderForUsers(apk, pkg, secondaryUsers) }.getOrNull()
+                } else {
+                    null
+                }
                 timing.mark("ph_install")
-                if (!ok) Log.w(TAG, "placeholder install failed")
+                if (installRes == null || !installRes.installedUser0) {
+                    Log.w(TAG, "placeholder install failed")
+                } else {
+                    installRes.secondaryStatus.forEach { (uid, st) -> userCov[uid] = st }
+                }
             }
             // B08: reconfirma identidade (marcador + certificado) no ponto exato da remoção.
             toRemove.forEach { pkg ->
@@ -538,15 +767,16 @@ class Enforcer private constructor(private val app: Context) {
                 phFailed = phPlan.toInstall - nowPh
             }
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
-            repo.save(s)
+            if (!repo.storageFault) repo.save(s)
             timing.mark("ph_verify_ledger")
         } else if (s.placeholders != PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh)) {
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
-            repo.save(s)
+            if (!repo.storageFault) repo.save(s)
         }
 
         timing.mark("placeholder")
-        val web = reconcileWeb(flow, s)
+        _snapshot.value = _snapshot.value.copy(applying = true, applyingStage = "regras web")
+        val web = reconcileWeb(flow, s, deactivated)
         timing.mark("web")
 
         val targets = (desired + plan.refused).associateWith { t ->
@@ -558,7 +788,7 @@ class Enforcer private constructor(private val app: Context) {
             }
         }
         val wanted = desired - plan.refused
-        val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
+        val active = !deactivated && (flow is FlowStatus.Locked || flow.blocked.isNotEmpty() || expRunning)
         val execution = when {
             !active -> CoverageStatus.IDLE
             unclear.isNotEmpty() -> CoverageStatus.DEGRADED
@@ -575,18 +805,18 @@ class Enforcer private constructor(private val app: Context) {
             else -> CoverageStatus.APPLIED
         }
         finish(
-            s, flow, testPkg, now.wallMs, t0, reason,
-            baseSnapshot(s, flow, testPkg, now.wallMs).copy(
+            s, flow, testPkg, now, t0, reason,
+            baseSnapshot(s, flow, testPkg, now).copy(
                 root = true,
+                applying = false,
+                applyingStage = null,
                 coverage = CoverageReport(
                     mapOf(
                         Capability.EXECUTION to execution,
                         Capability.INSTALL to install,
-                        // Download pela loja não é observável; o placeholder só impede a instalação.
                         Capability.DOWNLOAD to when {
                             !active -> CoverageStatus.IDLE
                             wantedPh.isEmpty() && unverified == 0 -> CoverageStatus.NO_TARGETS
-                            // Só depois da criação da sessão: nunca completo.
                             else -> CoverageStatus.DEGRADED
                         },
                         Capability.WEB to web.status,
@@ -600,6 +830,8 @@ class Enforcer private constructor(private val app: Context) {
                 webDomains = web.domains,
                 webRulesOk = web.ok,
                 webHits = web.hits,
+                webQuicFallbackActive = web.quicFallbackActive,
+                userCoverage = userCov,
                 message = _snapshot.value.message,
             ),
             pendingWork = ledger.tracked.isNotEmpty() || s.placeholders.isNotEmpty() || phFailed.isNotEmpty(),
@@ -607,19 +839,29 @@ class Enforcer private constructor(private val app: Context) {
         Log.i(TAG, "reconcile($reason): desired=${desired.size} suspend=${plan.toSuspend.size} restore=${plan.toRestore.size} ph+=${phPlan.toInstall.size} ph-=${toRemove.size}")
     }
 
-    private data class WebResult(val status: CoverageStatus, val domains: Set<String>, val ok: Boolean?, val hits: Long)
+    private data class WebResult(
+        val status: CoverageStatus,
+        val domains: Set<String>,
+        val ok: Boolean?,
+        val hits: Long,
+        val quicFallbackActive: Boolean = false,
+    )
 
     /**
-     * B3: regras por nome de host para domínios verificados das categorias bloqueadas e o domínio de
-     * teste. Nunca APPLIED: DNS cifrado é coberto pelo SNI, mas QUIC/ECH não; ver [WebRules].
+     * B3/B11: regras por nome de host para domínios verificados das categorias bloqueadas e o domínio
+     * de teste + fallback seletivo de UDP 443 restrito aos UIDs de navegadores instalados (com fallback
+     * gracioso se `-m owner` não for aceito pelo kernel). Nunca APPLIED (ECH e canais não listados).
      */
-    private fun reconcileWeb(flow: FlowStatus, s: PersistedState): WebResult {
-        val active = flow is FlowStatus.Locked || flow.blocked.isNotEmpty()
-        val wanted = (catalog.enforceableDomains(flow.blocked) + s.testDomains.values).filter(WebRules::valid).toSet()
+    private fun reconcileWeb(flow: FlowStatus, s: PersistedState, deactivated: Boolean): WebResult {
+        val active = !deactivated && (flow is FlowStatus.Locked || flow.blocked.isNotEmpty())
+        val wanted = if (deactivated) {
+            emptySet()
+        } else {
+            (catalog.enforceableDomains(flow.blocked) + s.testDomains.values).filter(WebRules::valid).toSet()
+        }
         val unverified = catalog.services.filter { it.category in flow.blocked }.sumOf { sv -> sv.domains.count { !it.evidence.enforceable } }
         return try {
             if (wanted.isEmpty()) {
-                // Limpa uma vez por processo (regras de um processo anterior) e sempre que havia regras.
                 if (lastWeb != null || !webCleaned) root.clearWebRules()
                 lastWeb = null
                 webCleaned = true
@@ -629,35 +871,55 @@ class Enforcer private constructor(private val app: Context) {
                         unverified > 0 -> CoverageStatus.DEGRADED
                         else -> CoverageStatus.NO_TARGETS
                     },
-                    emptySet(), null, 0,
+                    emptySet(), null, 0, false,
                 )
             }
-            val rules = WebRules.rules(wanted)
+            val baseRules = WebRules.rules(wanted)
+            val browserUids = installedBrowserUids()
+            val quicRules = WebRules.browserQuicFallbackRules(browserUids)
+            val fullRules = baseRules + quicRules
             var st = root.webState()
-            val intact = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == rules.size }
+            var expectedCount = if (quicRules.isNotEmpty()) fullRules.size else baseRules.size
+            val intact = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == expectedCount || st.ruleCounts[it] == baseRules.size }
+            var quicActive = quicRules.isNotEmpty() && st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == fullRules.size }
             if (lastWeb != wanted || !intact) {
-                val applied = root.applyWebRules(rules)
+                var applied = root.applyWebRules(fullRules)
+                if (applied) {
+                    quicActive = quicRules.isNotEmpty()
+                } else if (quicRules.isNotEmpty()) {
+                    // Fallback gracioso caso o kernel recuse `-m owner`.
+                    applied = root.applyWebRules(baseRules)
+                    quicActive = false
+                    expectedCount = baseRules.size
+                }
                 if (!applied) Log.w(TAG, "web rules failed")
                 lastWeb = if (applied) wanted else null
                 st = root.webState()
             }
-            val ok = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == rules.size }
-            WebResult(if (ok) CoverageStatus.DEGRADED else CoverageStatus.FAILED, wanted, ok, st.hits)
+            val ok = st.ok && RootGateway.FAMILIES.all { st.ruleCounts[it] == (if (quicActive) fullRules.size else baseRules.size) }
+            WebResult(if (ok) CoverageStatus.DEGRADED else CoverageStatus.FAILED, wanted, ok, st.hits, quicActive)
         } catch (e: RootGateway.RootUnavailable) {
             Log.w(TAG, "web: ${e.message}")
-            WebResult(CoverageStatus.FAILED, wanted, false, 0)
+            WebResult(CoverageStatus.FAILED, wanted, false, 0, false)
         }
     }
 
+    private fun installedBrowserUids(): Set<Int> {
+        val pm = app.packageManager
+        return WebRules.KNOWN_BROWSER_PACKAGES.mapNotNull { pkg ->
+            runCatching { pm.getApplicationInfo(pkg, 0).uid }.getOrNull()
+        }.toSet()
+    }
+
     @Suppress("LongParameterList")
-    private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
+    private fun finish(s: PersistedState, flow: FlowStatus, testPkg: String?, now: Now, t0: Long, reason: String, snap: Snapshot, pendingWork: Boolean) {
         val latency = SystemClock.elapsedRealtime() - t0
         val sync = syncStore.state()
         val configured = syncStore.config() != null
         _snapshot.value = snap.copy(
             lastReconcileLatencyMs = latency, crossUserEvents = WatchdogService.allUsersActive,
             deviceId = s.deviceId, syncConfigured = configured, custodianPinned = sync.custodian != null,
-            custodianChangeRemainingMs = sync.candidateAnchor?.let { io.github.igorcv88.relapseguard.core.Countdown.remaining(it, clock.now()) },
+            custodianChangeRemainingMs = sync.candidateAnchor?.let { Countdown.remaining(it, now) },
             pendingRecovery = sync.pendingRequests.values.map { it.requestId to it.action },
         )
         currentTiming?.let { t ->
@@ -669,7 +931,8 @@ class Enforcer private constructor(private val app: Context) {
         currentTiming = null
         if (reason == "watchdog") EventStats.reconciled()
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
-        Scheduler.schedule(app, flow, pendingWork)
+        val expRem = s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD).takeIf { it > 0 }
+        Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), expRem)
         WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured)
         if (configured) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
     }
@@ -691,26 +954,37 @@ class Enforcer private constructor(private val app: Context) {
     }
 
     @Suppress("LongParameterList")
-    private fun failObserve(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long, t0: Long, reason: String) = finish(
-        s, flow, testPkg, wall, t0, reason,
-        baseSnapshot(s, flow, testPkg, wall).copy(
+    private fun failObserve(s: PersistedState, flow: FlowStatus, testPkg: String?, now: Now, t0: Long, reason: String) = finish(
+        s, flow, testPkg, now, t0, reason,
+        baseSnapshot(s, flow, testPkg, now).copy(
             root = true,
+            applying = false,
+            applyingStage = null,
             coverage = CoverageReport.unknown().with(Capability.EXECUTION, CoverageStatus.FAILED),
             message = "Falha ao ler o estado dos pacotes; nova tentativa agendada",
         ),
         pendingWork = true,
     )
 
-    private fun baseSnapshot(s: PersistedState, flow: FlowStatus, testPkg: String?, wall: Long) = _snapshot.value.copy(
+    private fun baseSnapshot(s: PersistedState, flow: FlowStatus, testPkg: String?, now: Now) = _snapshot.value.copy(
         flow = flow,
         testPackage = testPkg,
         policy = s.policy,
         pendingPolicy = s.pendingPolicy?.policy,
         pendingEffectiveAtMs = s.pendingPolicy?.effectiveAtWallMs,
-        lastReconcileWallMs = wall,
+        pendingGraceRemainingMs = PolicyStore(s.policy, s.pendingPolicy).graceRemainingMs(now),
+        lastReconcileWallMs = now.wallMs,
         profiles = s.profiles.profiles,
         profileRemovals = s.profiles.pendingRemovals.associate { it.profileId to it.effectiveAtWallMs },
+        profileGraceRemainingMs = s.profiles.pendingRemovals.associate { it.profileId to Countdown.remaining(it.anchor, now) },
         detectorEnabled = detectorEnabled(),
+        agentMode = s.lifecycle.mode,
+        deactivationGraceRemainingMs = s.lifecycle.graceRemainingMs(now),
+        storageRecovered = repo.storageRecovered,
+        storageFault = repo.storageFault,
+        backupIntact = repo.backupIntact(),
+        experimentalTest = s.experimentalTest,
+        experimentalRemainingMs = s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD),
     )
 
     private fun detectorEnabled(): Boolean {

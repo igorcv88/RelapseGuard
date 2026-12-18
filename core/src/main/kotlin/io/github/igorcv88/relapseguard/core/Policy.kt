@@ -34,6 +34,8 @@ data class Policy(
     val datingAlwaysBlocked: Boolean = false,
     /** Se presente, a política é uma execução de teste: alvo único, duração reduzida, fora do PolicyStore. */
     val testPackage: String? = null,
+    /** C07/C4: desejo governado do detector local (desativar exige carência de 48 h; reativar é imediato). */
+    val detectorDesiredEnabled: Boolean = true,
 ) {
     init {
         require(version >= 1) { "policy version must be >= 1" }
@@ -44,6 +46,12 @@ data class Policy(
 
     /** Categorias bloqueadas fora de sessão. Instagram nunca é bloqueado só pela base. */
     fun baselineBlocked(): Set<Category> = if (datingAlwaysBlocked) setOf(Category.DATING) else emptySet()
+
+    fun sameEffectiveSettings(other: Policy): Boolean =
+        sessionDurationMs == other.sessionDurationMs &&
+            sessionScope == other.sessionScope &&
+            datingAlwaysBlocked == other.datingAlwaysBlocked &&
+            detectorDesiredEnabled == other.detectorDesiredEnabled
 }
 
 enum class ChangeKind { NONE, EXPANSION, REDUCTION }
@@ -61,6 +69,8 @@ object PolicyDiff {
         if ((old.sessionScope - new.sessionScope).isNotEmpty()) reduces = true
         if (new.datingAlwaysBlocked && !old.datingAlwaysBlocked) expands = true
         if (!new.datingAlwaysBlocked && old.datingAlwaysBlocked) reduces = true
+        if (new.detectorDesiredEnabled && !old.detectorDesiredEnabled) expands = true
+        if (!new.detectorDesiredEnabled && old.detectorDesiredEnabled) reduces = true
         return when {
             reduces -> ChangeKind.REDUCTION
             expands -> ChangeKind.EXPANSION
@@ -79,9 +89,14 @@ sealed interface ProposalResult {
 data class PendingPolicy(val policy: Policy, val anchor: Anchor, val effectiveAtWallMs: Long)
 
 /**
- * Política efetiva com carência para reduções. Expansões são imediatas e cancelam
- * uma redução pendente (o usuário pediu mais proteção; a redução precisa ser reproposta).
- * Sessões ativas guardam a própria versão e escopo, portanto nada aqui as encerra.
+ * Política efetiva com carência universal de 48 h para reduções.
+ * - Expansões são imediatas; se houver redução pendente em outro eixo, a expansão é aplicada
+ *   imediatamente em [current] e propagada ao alvo pendente sem liberar nem cancelar
+ *   indevidamente a redução em andamento no eixo não expandido.
+ * - Solicitação repetida da mesma redução é idempotente (não reinicia nem encurta o prazo).
+ * - Redução diferente/mais profunda reinicia um novo prazo completo de 48 h.
+ * - Cancelamento explícito de redução pendente ([cancelPending]) é imediato.
+ * - Sessões ativas guardam a própria versão e escopo, portanto nada aqui as encerra ou reduz.
  */
 class PolicyStore(initial: Policy, pending: PendingPolicy? = null) {
     init {
@@ -101,17 +116,35 @@ class PolicyStore(initial: Policy, pending: PendingPolicy? = null) {
             return ProposalResult.Rejected("permanent dating block requires explicit confirmation")
         }
         return when (PolicyDiff.classify(current, new)) {
-            ChangeKind.NONE, ChangeKind.EXPANSION -> {
+            ChangeKind.NONE -> {
                 current = new
-                pending = null
+                ProposalResult.Applied(new)
+            }
+            ChangeKind.EXPANSION -> {
+                val prev = current
+                current = new
+                pending = mergeExpansionIntoPending(prev, new, pending)
                 ProposalResult.Applied(new)
             }
             ChangeKind.REDUCTION -> {
-                val at = (now.trustedWallMs ?: now.wallMs) + PolicyLimits.REDUCTION_GRACE_MS
-                pending = PendingPolicy(new, Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS), at)
-                ProposalResult.Scheduled(at)
+                val existing = pending
+                if (existing != null && existing.policy.sameEffectiveSettings(new)) {
+                    // Idempotência: preserva o Anchor original sem reiniciar nem encurtar a carência.
+                    ProposalResult.Scheduled(existing.effectiveAtWallMs)
+                } else {
+                    val at = (now.trustedWallMs ?: now.wallMs) + PolicyLimits.REDUCTION_GRACE_MS
+                    pending = PendingPolicy(new, Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS), at)
+                    ProposalResult.Scheduled(at)
+                }
             }
         }
+    }
+
+    /** Cancela imediatamente qualquer redução pendente, mantendo a proteção atual. */
+    fun cancelPending(): Boolean {
+        if (pending == null) return false
+        pending = null
+        return true
     }
 
     /** Reancora a carência e aplica a redução pendente se ela terminou. Chamar no boot e periodicamente. */
@@ -127,4 +160,48 @@ class PolicyStore(initial: Policy, pending: PendingPolicy? = null) {
     }
 
     fun graceRemainingMs(now: Now): Long? = pending?.let { Countdown.remaining(it.anchor, now) }
+
+    private fun mergeExpansionIntoPending(old: Policy, expanded: Policy, p: PendingPolicy?): PendingPolicy? {
+        if (p == null) return null
+        val merged = p.policy.copy(
+            version = maxOf(p.policy.version, expanded.version + 1),
+            sessionDurationMs = if (expanded.sessionDurationMs > old.sessionDurationMs) expanded.sessionDurationMs else p.policy.sessionDurationMs,
+            sessionScope = if ((expanded.sessionScope - old.sessionScope).isNotEmpty()) p.policy.sessionScope + (expanded.sessionScope - old.sessionScope) else p.policy.sessionScope,
+            datingAlwaysBlocked = if (expanded.datingAlwaysBlocked && !old.datingAlwaysBlocked) true else p.policy.datingAlwaysBlocked,
+            detectorDesiredEnabled = if (expanded.detectorDesiredEnabled && !old.detectorDesiredEnabled) true else p.policy.detectorDesiredEnabled,
+        )
+        return if (PolicyDiff.classify(expanded, merged) == ChangeKind.REDUCTION) p.copy(policy = merged) else null
+    }
+}
+
+/**
+ * Fluxo voluntário legítimo de desativação/manutenção do agente com carência de 48 h (funciona
+ * localmente, inclusive sem custodiante configurado ou após recuperação de estado).
+ */
+enum class AgentMode { ACTIVE, DEACTIVATED_BY_GRACE }
+
+data class PendingDeactivation(val anchor: Anchor, val effectiveAtWallMs: Long)
+
+data class AgentLifecycle(
+    val mode: AgentMode = AgentMode.ACTIVE,
+    val pendingDeactivation: PendingDeactivation? = null,
+) {
+    fun requestDeactivation(now: Now): AgentLifecycle {
+        if (mode == AgentMode.DEACTIVATED_BY_GRACE || pendingDeactivation != null) return this
+        val at = (now.trustedWallMs ?: now.wallMs) + PolicyLimits.REDUCTION_GRACE_MS
+        return copy(pendingDeactivation = PendingDeactivation(Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS), at))
+    }
+
+    fun cancelOrReactivate(): AgentLifecycle = AgentLifecycle(AgentMode.ACTIVE, null)
+
+    fun promote(now: Now): AgentLifecycle {
+        val p = pendingDeactivation ?: return this
+        return if (Countdown.remaining(p.anchor, now) <= 0) {
+            AgentLifecycle(AgentMode.DEACTIVATED_BY_GRACE, null)
+        } else {
+            copy(pendingDeactivation = p.copy(anchor = Countdown.reanchor(p.anchor, now)))
+        }
+    }
+
+    fun graceRemainingMs(now: Now): Long? = pendingDeactivation?.let { Countdown.remaining(it.anchor, now) }
 }

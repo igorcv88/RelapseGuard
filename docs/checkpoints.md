@@ -258,7 +258,7 @@ O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lid
    - expiração automática;
    - abertura normal depois.
 3. Teste de 15 min com reboot no meio. Verificar que a suspensão persiste e que o restante não encurta.
-4. Watchdog: durante um teste, `su -c 'cmd package unsuspend --user 0 <pkg>'` pelo adb deve voltar a ser suspenso em segundos. Repetir no usuário 150 (alarme, até 15 min) se o app estiver instalado lá.
+4. Watchdog: alteração externa de suspensão durante um teste deve ser revertida automaticamente em segundos no usuário 0, e verificada na cobertura periódica do perfil secundário (usuário 150) se o app estiver instalado lá.
 5. Só então, sessão real (`Iniciar proteção agora`) e conferência de Instagram nos usuários presentes.
 
 

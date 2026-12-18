@@ -73,6 +73,15 @@ data class ProfileRegistry(
         return copy(pendingRemovals = pendingRemovals + r) to ProfileChange.RemovalScheduled(at)
     }
 
+    /** Cancela imediatamente uma remoção pendente (preserva a proteção). */
+    fun cancelRemoval(profileId: String): Pair<ProfileRegistry, Boolean> {
+        val rest = pendingRemovals.filterNot { it.profileId == profileId }
+        return if (rest.size == pendingRemovals.size) this to false else copy(pendingRemovals = rest) to true
+    }
+
+    fun nextGraceRemainingMs(now: Now): Long? =
+        pendingRemovals.mapNotNull { Countdown.remaining(it.anchor, now).takeIf { ms -> ms > 0 } }.minOrNull()
+
     fun removeTestProfiles() = copy(profiles = profiles.filterNot { it.test })
 
     /** Aplica remoções vencidas e reancora as demais. Chamar a cada reconciliação. */
@@ -165,15 +174,235 @@ class RiskEngine(
     }
 }
 
-/** Extração determinística de candidatos a usuário a partir de rótulos curtos de tela. */
+/**
+ * Extração determinística de candidatos a usuário a partir de rótulos curtos de tela.
+ * Regra anti-ambiguidade: nomes de exibição compostos separados por espaço simples (ex.: "Ana Silva")
+ * NÃO são divididos em palavras para virar handles — posição na tela e nome de exibição isolados
+ * não provam identidade de perfil. Aceitam-se:
+ *  (a) o rótulo inteiro trimado quando normaliza diretamente como handle único sem espaços;
+ *  (b) segmentos separados por delimitadores estruturais (`\n`, `•`, `·`, `\t`) cujo conteúdo
+ *      trimado seja um handle único sem espaços;
+ *  (c) tokens explicitamente prefixados por `@` (ex.: `@usuario_alvo`).
+ */
 object CandidateExtractor {
     private const val MAX_LABEL = 64
+    private val AT_HANDLE = Regex("(?<![A-Za-z0-9._])@([A-Za-z0-9._]{1,30})")
 
-    /** Um rótulo de cabeçalho vira candidato só se for curto; textos longos (posts, mensagens) são ignorados. */
     fun fromLabels(labels: List<String>): Set<String> = labels.asSequence()
         .filter { it.length in 1..MAX_LABEL }
-        .flatMap { l -> sequenceOf(l) + l.split(' ', '•', '·', '\n', '\t').asSequence() }
+        .flatMap { l ->
+            val trimmed = l.trim()
+            val direct = if (' ' !in trimmed) sequenceOf(trimmed) else emptySequence()
+            val structural = l.split('\n', '•', '·', '\t').asSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && ' ' !in it }
+            val explicitAt = AT_HANDLE.findAll(l).map { it.groupValues[1] }
+            direct + structural + explicitAt
+        }
         .mapNotNull { ProfileNormalizer.normalize(it) }
         .take(32)
         .toSet()
+}
+
+/**
+ * Classificação estrutural de superfície do Instagram (C03/C04/C05).
+ * Opera exclusivamente sobre metadados estruturais sanitizados da janela ativa (sem texto livre).
+ * Invariantes obrigatórias:
+ * - Posição na tela e nome de exibição, isoladamente, não provam identidade de perfil (`UNKNOWN`).
+ * - Janela modal (`isModalWindow`) só é classificada como `MANAGEMENT_MENU` quando houver
+ *   evidência concreta de ações de gerenciamento/moderação (ex.: excluir/bloquear/silenciar/denunciar),
+ *   nunca suprimindo indiscriminadamente qualquer diálogo ou overlay modal.
+ * - `THREAD_HEADER` (abertura de conversa) e `DM_COMPOSER` (foco/interação no compositor) são
+ *   superfícies distintas para comprovação independente nos testes.
+ */
+enum class InstagramSurface {
+    MANAGEMENT_MENU,
+    FEED_OR_STORIES,
+    INBOX_LIST,
+    SEARCH_INPUT,
+    PROFILE_HEADER,
+    THREAD_HEADER,
+    DM_COMPOSER,
+    UNKNOWN,
+}
+
+enum class EventHint { WINDOW_OR_CONTENT, TEXT_CHANGED, FOCUSED }
+
+data class ScreenSnapshot(
+    val isModalWindow: Boolean = false,
+    val managementActionCount: Int = 0,
+    val hasManagementMenuId: Boolean = false,
+    val hasFeedOrStoriesShell: Boolean = false,
+    val hasInboxListShell: Boolean = false,
+    val hasSearchInputCue: Boolean = false,
+    val hasComposerCue: Boolean = false,
+    val hasCommentOrCaptionCue: Boolean = false,
+    val hasProfileStructuralCue: Boolean = false,
+    val hasThreadStructuralCue: Boolean = false,
+    val isLabPackage: Boolean = false,
+)
+
+object SurfaceClassifier {
+    /** Verbos estáticos de UI para menus de gerenciamento/moderação (PT/EN), nunca conteúdo de usuário. */
+    val MANAGEMENT_ACTION_LABELS: Set<String> = setOf(
+        "excluir", "apagar", "excluir conversa", "apagar conversa",
+        "bloquear", "restringir", "silenciar", "silenciar mensagens", "denunciar",
+        "mover para geral", "marcar como não lida",
+        "delete", "delete chat", "block", "restrict", "mute", "mute messages", "report",
+        "move to general", "mark as unread",
+    )
+
+    fun isManagementActionLabel(raw: String): Boolean {
+        val n = raw.trim().lowercase()
+        if (n.isEmpty() || n.length > 40) return false
+        return n in MANAGEMENT_ACTION_LABELS
+    }
+
+    fun classify(s: ScreenSnapshot, hint: EventHint): InstagramSurface {
+        // Menu de gerenciamento: exige evidência concreta de ações de moderação/gestão,
+        // nunca apenas o fato de a janela ser modal.
+        val hasManagementEvidence = s.hasManagementMenuId || s.managementActionCount >= 2
+        if (hasManagementEvidence && (s.isModalWindow || s.hasInboxListShell || s.hasManagementMenuId)) {
+            return InstagramSurface.MANAGEMENT_MENU
+        }
+        // Comentários/legendas/bio nunca entram em SEARCH_INPUT nem DM_COMPOSER.
+        if (s.hasCommentOrCaptionCue && (hint == EventHint.TEXT_CHANGED || hint == EventHint.FOCUSED)) {
+            return InstagramSurface.UNKNOWN
+        }
+        if (hint == EventHint.TEXT_CHANGED && s.hasSearchInputCue) {
+            return InstagramSurface.SEARCH_INPUT
+        }
+        if ((hint == EventHint.FOCUSED || hint == EventHint.TEXT_CHANGED) &&
+            s.hasComposerCue && (s.hasThreadStructuralCue || s.isLabPackage)
+        ) {
+            return InstagramSurface.DM_COMPOSER
+        }
+        if (s.hasFeedOrStoriesShell && !s.hasProfileStructuralCue && !s.hasThreadStructuralCue) {
+            return InstagramSurface.FEED_OR_STORIES
+        }
+        if (s.hasInboxListShell && !s.hasThreadStructuralCue) {
+            return InstagramSurface.INBOX_LIST
+        }
+        if (s.hasThreadStructuralCue) {
+            return InstagramSurface.THREAD_HEADER
+        }
+        if (s.hasProfileStructuralCue || s.isLabPackage) {
+            return InstagramSurface.PROFILE_HEADER
+        }
+        return InstagramSurface.UNKNOWN
+    }
+
+    fun contextKindFor(surface: InstagramSurface): ContextKind? = when (surface) {
+        InstagramSurface.SEARCH_INPUT -> ContextKind.SEARCH
+        InstagramSurface.PROFILE_HEADER, InstagramSurface.THREAD_HEADER -> ContextKind.HEADER
+        InstagramSurface.DM_COMPOSER -> ContextKind.COMPOSE
+        InstagramSurface.MANAGEMENT_MENU,
+        InstagramSurface.FEED_OR_STORIES,
+        InstagramSurface.INBOX_LIST,
+        InstagramSurface.UNKNOWN,
+        -> null
+    }
+}
+
+/**
+ * Modo experimental isolado ("Teste real do detector — 2 minutos", C3).
+ * Compilado apenas quando `BuildConfig.EXPERIMENTAL_E2E_BUILD == true`.
+ * Em builds estáveis (`experimentalBuildEnabled = false`), todo estado experimental pré-existente
+ * é descartado/desarmado imediatamente para que atualizações de build experimental para estável
+ * jamais deixem suspensões ou estados experimentais órfãos.
+ */
+enum class ExperimentalState { DISARMED, ARMED, RUNNING }
+
+data class ExperimentalMetrics(
+    val surface: String? = null,
+    val contextKind: String? = null,
+    val decisionLatencyMs: Long = -1,
+    val protectionStartLatencyMs: Long = -1,
+    val effectiveApplyLatencyMs: Long = -1,
+    val restoreLatencyMs: Long = -1,
+)
+
+data class ExperimentalDetectorTest(
+    val state: ExperimentalState = ExperimentalState.DISARMED,
+    val targetDigest: String? = null,
+    val targetLabel: String? = null,
+    val anchor: Anchor? = null,
+    val lastMetrics: ExperimentalMetrics? = null,
+) {
+    sealed interface ArmResult {
+        data class Armed(val next: ExperimentalDetectorTest) : ArmResult
+        data class Rejected(val reason: String) : ArmResult
+    }
+
+    fun isRunning(now: Now, experimentalBuildEnabled: Boolean): Boolean =
+        experimentalBuildEnabled && state == ExperimentalState.RUNNING && anchor != null &&
+            Countdown.remaining(anchor, now, DURATION_MS) > 0
+
+    fun remainingMs(now: Now, experimentalBuildEnabled: Boolean): Long =
+        if (isRunning(now, experimentalBuildEnabled)) Countdown.remaining(anchor!!, now, DURATION_MS) else 0L
+
+    /** Garante limpeza completa em builds estáveis ou ao expirar os 120 s. */
+    fun tick(now: Now, experimentalBuildEnabled: Boolean): ExperimentalDetectorTest {
+        if (!experimentalBuildEnabled) {
+            return if (state == ExperimentalState.DISARMED && targetDigest == null && anchor == null) {
+                this
+            } else {
+                ExperimentalDetectorTest(state = ExperimentalState.DISARMED)
+            }
+        }
+        if (state != ExperimentalState.RUNNING) return this
+        val a = anchor ?: return copy(state = ExperimentalState.DISARMED, targetDigest = null, targetLabel = null, anchor = null)
+        return if (Countdown.remaining(a, now, DURATION_MS) <= 0) {
+            copy(state = ExperimentalState.DISARMED, targetDigest = null, targetLabel = null, anchor = null)
+        } else {
+            copy(anchor = Countdown.reanchor(a, now, DURATION_MS))
+        }
+    }
+
+    fun arm(
+        rawProfile: String,
+        registry: ProfileRegistry,
+        digest: ProfileDigest,
+        hasActiveRealSession: Boolean,
+        experimentalBuildEnabled: Boolean,
+    ): ArmResult {
+        if (!experimentalBuildEnabled) return ArmResult.Rejected("modo experimental indisponível nesta build")
+        if (hasActiveRealSession) return ArmResult.Rejected("indisponível durante sessão real ativa")
+        if (state == ExperimentalState.RUNNING) return ArmResult.Rejected("teste experimental já em andamento")
+        val normalized = ProfileNormalizer.normalize(rawProfile) ?: return ArmResult.Rejected("nome de usuário inválido")
+        val existing = registry.match(normalized, digest)
+        if (existing != null && !existing.test) {
+            return ArmResult.Rejected("perfil pessoal cadastrado não pode ser usado no teste de 2 min")
+        }
+        return ArmResult.Armed(
+            copy(
+                state = ExperimentalState.ARMED,
+                targetDigest = digest.of(normalized),
+                targetLabel = ProfileNormalizer.mask(normalized),
+                anchor = null,
+            ),
+        )
+    }
+
+    fun disarm(): ExperimentalDetectorTest =
+        if (state == ExperimentalState.RUNNING) this else copy(state = ExperimentalState.DISARMED, targetDigest = null, targetLabel = null, anchor = null)
+
+    /** Dispara uma única vez (ARMED -> RUNNING 120 s), desarmando imediatamente para evitar redisparo. */
+    fun tryTrigger(
+        candidates: Set<String>,
+        digest: ProfileDigest,
+        now: Now,
+        experimentalBuildEnabled: Boolean,
+    ): ExperimentalDetectorTest? {
+        if (!experimentalBuildEnabled || state != ExperimentalState.ARMED || targetDigest == null) return null
+        if (candidates.none { digest.of(it) == targetDigest }) return null
+        return copy(
+            state = ExperimentalState.RUNNING,
+            anchor = Countdown.start(now, DURATION_MS),
+        )
+    }
+
+    companion object {
+        const val DURATION_MS: Long = 120_000L
+    }
 }

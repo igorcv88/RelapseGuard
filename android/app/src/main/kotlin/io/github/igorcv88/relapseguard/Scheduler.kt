@@ -17,21 +17,37 @@ object Scheduler {
     private const val SESSION_CHECK_MS = 5 * 60_000L
     private const val RETRY_MS = 5 * 60_000L
 
-    fun schedule(context: Context, flow: FlowStatus, pendingWork: Boolean) {
+    fun schedule(
+        context: Context,
+        flow: FlowStatus,
+        pendingWork: Boolean,
+        nextGraceRemainingMs: Long? = null,
+        experimentalRemainingMs: Long? = null,
+    ) {
         val am = context.getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(
             context, 0, Intent(context, AlarmReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val delay = when {
-            // Em sessão, o fallback é curto; eventos continuam sendo o mecanismo principal.
-            flow is FlowStatus.Locked -> minOf(flow.remainingMs + 1_000, SESSION_CHECK_MS)
-            flow.blocked.isNotEmpty() -> CHECK_MS // bloqueio permanente: mesmo fallback de 15 min
-            pendingWork -> RETRY_MS
-            else -> {
-                am.cancel(pi)
-                return
-            }
+        val candidates = ArrayList<Long>(4)
+        if (experimentalRemainingMs != null && experimentalRemainingMs > 0) {
+            candidates.add(experimentalRemainingMs + 500L)
+        }
+        if (flow is FlowStatus.Locked) {
+            candidates.add(minOf(flow.remainingMs + 1_000L, SESSION_CHECK_MS))
+        } else if (flow.blocked.isNotEmpty()) {
+            candidates.add(CHECK_MS)
+        }
+        if (nextGraceRemainingMs != null && nextGraceRemainingMs > 0) {
+            candidates.add(minOf(nextGraceRemainingMs + 1_000L, CHECK_MS))
+        }
+        if (pendingWork) {
+            candidates.add(RETRY_MS)
+        }
+        val delay = candidates.minOrNull()
+        if (delay == null) {
+            am.cancel(pi)
+            return
         }
         val at = SystemClock.elapsedRealtime() + delay
         if (am.canScheduleExactAlarms()) {

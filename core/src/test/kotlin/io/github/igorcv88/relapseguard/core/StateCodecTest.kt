@@ -24,9 +24,41 @@ class StateCodecTest {
             testDomains = mapOf("s1" to "example.org"),
             profiles = ProfileRegistry(
                 listOf(KnownProfile("p1", "ab".repeat(32), "a… (5)", 7, test = false)),
-                listOf(PendingRemoval("p1", Anchor("b", 1, 2, null, null), 9)),
+                listOf(PendingRemoval("p1", Anchor("b", 1, 2, null, null, null), 9)),
+            ),
+            lifecycle = AgentLifecycle(
+                mode = AgentMode.ACTIVE,
+                pendingDeactivation = PendingDeactivation(Anchor("boot-1", 5_000, 48 * PolicyLimits.HOUR_MS, now.trustedWallMs, 48 * PolicyLimits.HOUR_MS, "boot-1"), now.wallMs + 48 * PolicyLimits.HOUR_MS),
+            ),
+            experimentalTest = ExperimentalDetectorTest(
+                state = ExperimentalState.ARMED,
+                targetDigest = "cd".repeat(32),
+                targetLabel = "p… (6)",
+                anchor = null,
+                lastMetrics = ExperimentalMetrics("profile_header", "header", 15, 25, 350, 120),
             ),
         )
         assertEquals(state, StateCodec.decode(StateCodec.encode(state)))
+    }
+
+    @Test fun decodesLegacyV1StateWithoutNewOptionalFields() {
+        val legacy = """
+            {
+              "state_version": 1,
+              "device_id": "device-legacy",
+              "policy": {"version": 1, "duration_ms": 21600000, "scope": ["instagram", "dating"], "dating_always_blocked": false},
+              "pending_policy": null,
+              "sessions": [],
+              "seen_events": {},
+              "outbox": [],
+              "ledger": {"owned": [], "pending_suspend": [], "pending_restore": []},
+              "test_targets": {}
+            }
+        """.trimIndent()
+        val decoded = StateCodec.decode(legacy)
+        assertEquals("device-legacy", decoded.deviceId)
+        assertEquals(true, decoded.policy.detectorDesiredEnabled)
+        assertEquals(AgentMode.ACTIVE, decoded.lifecycle.mode)
+        assertEquals(ExperimentalState.DISARMED, decoded.experimentalTest.state)
     }
 }

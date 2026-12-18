@@ -1,7 +1,7 @@
 {
-  "catalog_version": 1,
-  "revised_on": "2026-12-17",
-  "_comment": "Pacotes 'official': ficha da Play Store com titulo, desenvolvedor e package ID conferidos (busca web e coleta no aparelho, 2026-12-17). Dominios 'official': site oficial ou contato do desenvolvedor na ficha. 'candidate' nunca e aplicado.",
+  "catalog_version": 2,
+  "revised_on": "2026-12-18",
+  "_comment": "Pacotes 'official': ficha da Play Store com titulo, desenvolvedor e package ID conferidos (2026-12-18). Dominios 'official': site oficial do servico. 'candidate' nunca e aplicado.",
   "services": [
     {
       "id": "instagram",
@@ -426,12 +426,12 @@
       "domains": [
         {
           "host": "planetromeo.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         },
         {
           "host": "romeo.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -441,9 +441,11 @@
         "store_listing"
       ],
       "sources": [
-        "https://play.google.com/store/apps/details?id=com.planetromeo.android.app"
+        "https://play.google.com/store/apps/details?id=com.planetromeo.android.app",
+        "https://www.romeo.com/",
+        "https://www.planetromeo.com/"
       ],
-      "verified_on": "2026-12-17"
+      "verified_on": "2026-12-18"
     },
     {
       "id": "jackd",
@@ -505,13 +507,13 @@
       "packages": [
         {
           "id": "net.lovoo.android",
-          "evidence": "candidate"
+          "evidence": "official"
         }
       ],
       "domains": [
         {
           "host": "lovoo.com",
-          "evidence": "candidate",
+          "evidence": "official",
           "include_subdomains": true
         }
       ],
@@ -520,8 +522,11 @@
         "web",
         "store_listing"
       ],
-      "sources": [],
-      "verified_on": ""
+      "sources": [
+        "https://play.google.com/store/apps/details?id=net.lovoo.android",
+        "https://www.lovoo.com/"
+      ],
+      "verified_on": "2026-12-18"
     },
     {
       "id": "match",
@@ -576,6 +581,87 @@
         "Play listing contact hello@boo.world"
       ],
       "verified_on": "2026-12-17"
+    },
+    {
+      "id": "inner_circle",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.theinnercircle",
+          "evidence": "official"
+        }
+      ],
+      "domains": [
+        {
+          "host": "theinnercircle.co",
+          "evidence": "official",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.theinnercircle",
+        "https://www.theinnercircle.co/"
+      ],
+      "verified_on": "2026-12-18"
+    },
+    {
+      "id": "jaumo",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.jaumo",
+          "evidence": "official"
+        }
+      ],
+      "domains": [
+        {
+          "host": "jaumo.com",
+          "evidence": "official",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.jaumo",
+        "https://www.jaumo.com/"
+      ],
+      "verified_on": "2026-12-18"
+    },
+    {
+      "id": "parperfeito",
+      "category": "dating",
+      "packages": [
+        {
+          "id": "com.matchlatam.parperfeitoapp",
+          "evidence": "official"
+        }
+      ],
+      "domains": [
+        {
+          "host": "parperfeito.com.br",
+          "evidence": "official",
+          "include_subdomains": true
+        }
+      ],
+      "surfaces": [
+        "android_app",
+        "web",
+        "store_listing"
+      ],
+      "sources": [
+        "https://play.google.com/store/apps/details?id=com.matchlatam.parperfeitoapp",
+        "https://www.parperfeito.com.br/"
+      ],
+      "verified_on": "2026-12-18"
     }
   ]
 }

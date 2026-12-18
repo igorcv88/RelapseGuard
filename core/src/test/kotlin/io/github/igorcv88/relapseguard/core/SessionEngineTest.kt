@@ -146,4 +146,15 @@ class SessionEngineTest {
         assertTrue(acked.outbox.isEmpty())
         assertEquals(s.sessions, acked.sessions)
     }
+
+    @Test fun sameBootTrustedClockJumpNeverShortensOrLengthensSession() {
+        val start = Now(t0, 1_000, "boot-1", trustedWallMs = t0)
+        val (s, _) = started(start)
+        // Salto brusco de +5 h em trustedWallMs e +30 dias em wallMs dentro do MESMO boot (só 1 h monotônica passou).
+        val jumpFwd = Now(t0 + 30 * 24 * h, 1_000 + h, "boot-1", trustedWallMs = t0 + 5 * h)
+        assertEquals(5 * h, (engine.status(s, jumpFwd, policy) as FlowStatus.Locked).remainingMs)
+        // Salto para trás de trustedWallMs no mesmo boot também não altera o tempo monotônico.
+        val jumpBack = Now(t0 - 30 * 24 * h, 1_000 + 2 * h, "boot-1", trustedWallMs = t0 - 5 * h)
+        assertEquals(4 * h, (engine.status(s, jumpBack, policy) as FlowStatus.Locked).remainingMs)
+    }
 }

@@ -85,4 +85,115 @@ class DetectionTest {
         val cd = e.evaluate(comp, r, dg)
         assertTrue(cd is Decision.Trigger && cd.kind == ContextKind.COMPOSE)
     }
+
+    @Test fun displayNameAndPositionAloneDoNotProveIdentity() {
+        val e = engine()
+        val r = reg("ana")
+        // Nome de exibição composto separado por espaço simples NÃO pode ser quebrado em "ana".
+        assertTrue(CandidateExtractor.fromLabels(listOf("Ana Maria", "Mensagem para ana")).isEmpty())
+        // Handle único ou @ explícito ou delimitador estrutural continuam sendo extraídos.
+        assertEquals(setOf("ana"), CandidateExtractor.fromLabels(listOf("ana")))
+        assertEquals(setOf("ana"), CandidateExtractor.fromLabels(listOf("Ana Maria · @ana")))
+        assertEquals(setOf("ana"), CandidateExtractor.fromLabels(listOf("Ana Maria\nana")))
+
+        // Sem evidência estrutural de superfície (apenas posição na tela), SurfaceClassifier retorna UNKNOWN.
+        val unknownSurface = SurfaceClassifier.classify(ScreenSnapshot(), EventHint.WINDOW_OR_CONTENT)
+        assertEquals(InstagramSurface.UNKNOWN, unknownSurface)
+        assertNull(SurfaceClassifier.contextKindFor(unknownSurface))
+        assertEquals(Decision.None, e.evaluate(ContextSignal(ig, ContextKind.HEADER, CandidateExtractor.fromLabels(listOf("Ana Silva")), "w", 0), r, dg))
+    }
+
+    @Test fun managementMenuSuppressesOnlyWithConcreteActionsAndHasModalNegativeControls() {
+        // Long-press na lista de conversas com ações de gerenciamento -> suprimido.
+        val mgmt = ScreenSnapshot(isModalWindow = true, managementActionCount = 3, hasInboxListShell = true, hasThreadStructuralCue = true)
+        assertEquals(InstagramSurface.MANAGEMENT_MENU, SurfaceClassifier.classify(mgmt, EventHint.WINDOW_OR_CONTENT))
+        assertNull(SurfaceClassifier.contextKindFor(InstagramSurface.MANAGEMENT_MENU))
+
+        // Controle negativo: janela modal SEM ações de gerenciamento (ex.: overlay de perfil ou thread) NÃO é suprimida!
+        val modalProfile = ScreenSnapshot(isModalWindow = true, managementActionCount = 0, hasProfileStructuralCue = true)
+        assertEquals(InstagramSurface.PROFILE_HEADER, SurfaceClassifier.classify(modalProfile, EventHint.WINDOW_OR_CONTENT))
+        assertEquals(ContextKind.HEADER, SurfaceClassifier.contextKindFor(InstagramSurface.PROFILE_HEADER))
+
+        val modalThread = ScreenSnapshot(isModalWindow = true, managementActionCount = 1, hasThreadStructuralCue = true)
+        assertEquals(InstagramSurface.THREAD_HEADER, SurfaceClassifier.classify(modalThread, EventHint.WINDOW_OR_CONTENT))
+    }
+
+    @Test fun distinguishesThreadOpenFromIndependentComposerDetectionAndIgnoresComments() {
+        // 1. Abertura de conversa privada (THREAD_HEADER)
+        val threadSnap = ScreenSnapshot(hasThreadStructuralCue = true)
+        assertEquals(InstagramSurface.THREAD_HEADER, SurfaceClassifier.classify(threadSnap, EventHint.WINDOW_OR_CONTENT))
+        assertEquals(ContextKind.HEADER, SurfaceClassifier.contextKindFor(InstagramSurface.THREAD_HEADER))
+
+        // 2. Composição em conversa privada (DM_COMPOSER) testada independentemente sem depender da abertura ter disparado.
+        val e = engine()
+        val r = reg("someone.real")
+        val composerSnap = ScreenSnapshot(hasThreadStructuralCue = true, hasComposerCue = true)
+        val surface = SurfaceClassifier.classify(composerSnap, EventHint.FOCUSED)
+        assertEquals(InstagramSurface.DM_COMPOSER, surface)
+        val kind = SurfaceClassifier.contextKindFor(surface)!!
+        assertEquals(ContextKind.COMPOSE, kind)
+        // Sem ter avaliado THREAD_HEADER antes, o foco no compositor dispara independentemente.
+        val d = e.evaluate(ContextSignal(ig, kind, setOf("someone.real"), "ig:9:COMPOSE", 1_000), r, dg)
+        assertTrue(d is Decision.Trigger && d.kind == ContextKind.COMPOSE)
+
+        // 3. Comentário em post/reel com texto igual ao handle NÃO é SEARCH_INPUT nem DM_COMPOSER.
+        val commentSnap = ScreenSnapshot(hasFeedOrStoriesShell = true, hasCommentOrCaptionCue = true, hasComposerCue = true)
+        assertEquals(InstagramSurface.UNKNOWN, SurfaceClassifier.classify(commentSnap, EventHint.TEXT_CHANGED))
+        assertEquals(InstagramSurface.UNKNOWN, SurfaceClassifier.classify(commentSnap, EventHint.FOCUSED))
+
+        // 4. Pesquisa deliberada vs lista de conversas vs feed/stories.
+        assertEquals(InstagramSurface.SEARCH_INPUT, SurfaceClassifier.classify(ScreenSnapshot(hasSearchInputCue = true), EventHint.TEXT_CHANGED))
+        assertEquals(InstagramSurface.INBOX_LIST, SurfaceClassifier.classify(ScreenSnapshot(hasInboxListShell = true), EventHint.WINDOW_OR_CONTENT))
+        assertEquals(InstagramSurface.FEED_OR_STORIES, SurfaceClassifier.classify(ScreenSnapshot(hasFeedOrStoriesShell = true), EventHint.WINDOW_OR_CONTENT))
+    }
+
+    @Test fun experimentalModeIsolationOneShotAndStableUpgradeCleanup() {
+        val personal = reg("personal.user")
+        // Build estável recusa armar.
+        assertIs<ExperimentalDetectorTest.ArmResult.Rejected>(
+            ExperimentalDetectorTest().arm("public.account", personal, dg, hasActiveRealSession = false, experimentalBuildEnabled = false),
+        )
+        // Rejeita perfil pessoal já cadastrado.
+        assertIs<ExperimentalDetectorTest.ArmResult.Rejected>(
+            ExperimentalDetectorTest().arm("personal.user", personal, dg, hasActiveRealSession = false, experimentalBuildEnabled = true),
+        )
+        // Rejeita durante sessão real ativa.
+        assertIs<ExperimentalDetectorTest.ArmResult.Rejected>(
+            ExperimentalDetectorTest().arm("public.account", personal, dg, hasActiveRealSession = true, experimentalBuildEnabled = true),
+        )
+        // Arma com perfil público institucional, dispara uma única vez por 120 s e desarma automaticamente.
+        val armed = assertIs<ExperimentalDetectorTest.ArmResult.Armed>(
+            ExperimentalDetectorTest().arm("public.account", personal, dg, hasActiveRealSession = false, experimentalBuildEnabled = true),
+        ).next
+        assertEquals(ExperimentalState.ARMED, armed.state)
+        val running = armed.tryTrigger(setOf("public.account"), dg, t0, experimentalBuildEnabled = true)!!
+        assertEquals(ExperimentalState.RUNNING, running.state)
+        assertTrue(running.isRunning(t0, experimentalBuildEnabled = true))
+        assertEquals(120_000L, running.remainingMs(t0, experimentalBuildEnabled = true))
+        // Segundo disparo enquanto RUNNING é ignorado (one-shot).
+        assertNull(running.tryTrigger(setOf("public.account"), dg, later(5_000), experimentalBuildEnabled = true))
+        // Expiração após 120 s desarma completamente.
+        val expired = running.tick(later(120_000), experimentalBuildEnabled = true)
+        assertEquals(ExperimentalState.DISARMED, expired.state)
+        assertFalse(expired.isRunning(later(120_000), experimentalBuildEnabled = true))
+
+        // Atualização de build experimental (com teste RUNNING) para build estável (experimentalBuildEnabled=false)
+        // limpa imediatamente o estado experimental sem deixar suspensões órfãs.
+        val migrated = running.tick(later(10_000), experimentalBuildEnabled = false)
+        assertEquals(ExperimentalState.DISARMED, migrated.state)
+        assertNull(migrated.targetDigest)
+        assertNull(migrated.anchor)
+        assertFalse(migrated.isRunning(later(10_000), experimentalBuildEnabled = false))
+    }
+
+    @Test fun profileRemovalCanBeCancelledImmediately() {
+        val r = reg("someone.real")
+        val (scheduled, _) = r.requestRemoval("p0", t0)
+        assertEquals(1, scheduled.pendingRemovals.size)
+        val (cancelled, ok) = scheduled.cancelRemoval("p0")
+        assertTrue(ok)
+        assertTrue(cancelled.pendingRemovals.isEmpty())
+        // Após 48 h o perfil permanece protegido porque a remoção foi cancelada.
+        assertEquals(1, cancelled.promote(later(PolicyLimits.REDUCTION_GRACE_MS)).profiles.size)
+    }
 }

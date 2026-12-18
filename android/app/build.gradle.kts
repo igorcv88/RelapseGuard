@@ -4,6 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("io.gitlab.arturbosch.detekt")
 }
+val experimentalE2e = (findProperty("experimentalE2e")?.toString()?.toBooleanStrictOrNull()) ?: false
+
 android {
     namespace = "io.github.igorcv88.relapseguard"
     compileSdk = 36
@@ -13,8 +15,9 @@ android {
         // Usa SystemClock.currentNetworkTimeClock (API 33) como fonte de hora confiável.
         minSdk = 33
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0-lote2"
+        versionCode = 6
+        versionName = if (experimentalE2e) "0.5.0-exp" else "0.5.0"
+        buildConfigField("Boolean", "EXPERIMENTAL_E2E_BUILD", experimentalE2e.toString())
     }
     buildFeatures {
         compose = true

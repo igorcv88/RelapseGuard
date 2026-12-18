@@ -34,11 +34,7 @@ O executável não tem assinatura de código: o SmartScreen pode alertar.
   (`tamper_hosts`, `tamper_chrome_policy`), reportada no status/ack.
 - Mudanças que ampliam proteção são imediatas; reduções de política aguardam 48 h.
 - Estado apagado é recomposto a partir do estado retido no coordenador (sessões ativas).
-- **Residual declarado:** quem assumir a posse do objeto do serviço, do registro ou dos binários
-  (takeown/ACL), usar modo de segurança ou substituir o executável desativa o agente. A extensão
-  não pode ser instalada à força em Chrome não gerenciado e pode ser removida; a política do
-  Chrome e o `hosts` continuam. Outros navegadores ficam só com o `hosts` (sem subdomínios).
-  DoH no navegador ignora o `hosts`; a política do Chrome não depende de DNS.
+- **Residual declarado:** o agente opera em modo usuário sem driver de kernel, de modo que intervenções administrativas privilegiadas fora do fluxo convencional ou ambientes de recuperação do sistema permanecem fora do escopo garantido. A extensão de navegador é complementar em Chrome não gerenciado; a política do Chrome e as regras locais continuam independentes dela. Navegadores fora da cobertura de política gerenciada possuem cobertura parcial.
 
 ## Validação física (E07)
 

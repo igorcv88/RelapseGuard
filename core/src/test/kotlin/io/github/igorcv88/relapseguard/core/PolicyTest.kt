@@ -74,4 +74,66 @@ class PolicyTest {
         val store = PolicyStore(Policy(version = 3))
         assertIs<ProposalResult.Rejected>(store.propose(Policy(version = 3, sessionDurationMs = 8 * h), n0))
     }
+
+    @Test fun repeatedIdenticalReductionPreservesAnchorWhileDeeperResets48h() {
+        val store = PolicyStore(Policy(version = 1, sessionDurationMs = 8 * h))
+        store.propose(Policy(version = 2, sessionDurationMs = 6 * h), n0)
+        // Após 20 h, repetir a mesma redução (6 h) preserva o restante de 28 h.
+        store.propose(Policy(version = 3, sessionDurationMs = 6 * h), at(20 * h))
+        assertEquals(28 * h, store.graceRemainingMs(at(20 * h)))
+        // Redução ainda maior (4 h) reinicia carência completa de 48 h.
+        store.propose(Policy(version = 4, sessionDurationMs = 4 * h), at(20 * h))
+        assertEquals(48 * h, store.graceRemainingMs(at(20 * h)))
+    }
+
+    @Test fun concurrentExpansionOnAnotherAxisDoesNotReleaseUnrelatedPendingReduction() {
+        val store = PolicyStore(Policy(version = 1, sessionDurationMs = 6 * h, datingAlwaysBlocked = true))
+        // Agenda desativação do bloqueio permanente (48 h).
+        store.propose(Policy(version = 2, sessionDurationMs = 6 * h, datingAlwaysBlocked = false), n0)
+        // Após 10 h, aumenta duração para 12 h mantendo datingAlwaysBlocked = true.
+        val r = store.propose(Policy(version = 3, sessionDurationMs = 12 * h, datingAlwaysBlocked = true), at(10 * h))
+        assertIs<ProposalResult.Applied>(r)
+        assertEquals(12 * h, store.current.sessionDurationMs)
+        assertEquals(true, store.current.datingAlwaysBlocked)
+        // A redução pendente de datingAlwaysBlocked continua com 38 h restantes e já carrega 12 h.
+        assertEquals(38 * h, store.graceRemainingMs(at(10 * h)))
+        assertEquals(12 * h, store.pending?.policy?.sessionDurationMs)
+        assertEquals(false, store.pending?.policy?.datingAlwaysBlocked)
+        // Cancelamento explícito restaura proteção imediatamente.
+        assertEquals(true, store.cancelPending())
+        assertEquals(null, store.pending)
+    }
+
+    @Test fun detectorDisableAndAgentDeactivationRequire48hGrace() {
+        val store = PolicyStore(Policy(version = 1, detectorDesiredEnabled = true))
+        assertIs<ProposalResult.Scheduled>(store.propose(Policy(version = 2, detectorDesiredEnabled = false), n0))
+        assertEquals(true, store.current.detectorDesiredEnabled)
+        assertEquals(false, store.promote(at(48 * h)).detectorDesiredEnabled)
+        // Reativar é imediato.
+        assertIs<ProposalResult.Applied>(store.propose(Policy(version = 3, detectorDesiredEnabled = true), at(48 * h)))
+        assertEquals(true, store.current.detectorDesiredEnabled)
+
+        // Desativação voluntária do agente (recuperação local sem custodiante).
+        var lc = AgentLifecycle().requestDeactivation(n0)
+        assertEquals(AgentMode.ACTIVE, lc.mode)
+        assertEquals(48 * h, lc.graceRemainingMs(n0))
+        // Solicitação repetida não reinicia prazo.
+        lc = lc.promote(at(10 * h)).requestDeactivation(at(10 * h))
+        assertEquals(38 * h, lc.graceRemainingMs(at(10 * h)))
+        assertEquals(AgentMode.DEACTIVATED_BY_GRACE, lc.promote(at(48 * h)).mode)
+        assertEquals(AgentMode.ACTIVE, lc.promote(at(48 * h)).cancelOrReactivate().mode)
+    }
+
+    @Test fun activeSessionIsNeverShortenedWhenPolicyGraceExpires() {
+        val eng = SessionEngine("dev-1", { "id-${System.nanoTime()}" })
+        val store = PolicyStore(Policy(version = 1, sessionDurationMs = 8 * h))
+        store.propose(Policy(version = 2, sessionDurationMs = 4 * h), n0)
+        // Inicia sessão real de 8 h quando faltam 1 h para a carência vencer.
+        val (es, _) = eng.startLocal(EngineState(), at(47 * h), store.current, 1, EventType.VOLUNTARY, RiskCode.VOLUNTARY)
+        // Na hora 48, a carência vence e a política futura cai para 4 h, mas a sessão ativa mantém 7 h restantes!
+        val promoted = store.promote(at(48 * h))
+        assertEquals(4 * h, promoted.sessionDurationMs)
+        val st = assertIs<FlowStatus.Locked>(eng.status(es, at(48 * h), promoted))
+        assertEquals(7 * h, st.remainingMs)
+    }
 }

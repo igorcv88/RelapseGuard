@@ -19,6 +19,9 @@
 #              seguidos pelo modo observe no Instagram real, em um único relatório JSON.
 #   m1pend     curto (~4 min): pendências funcionais M1 — B04 (perfil secundário 150 em execução) e
 #              B09 (commit de sessão PackageInstaller sem --pkg contra placeholder).
+#   m1m2close  consolidado (protocolo 8, ~6-8 min): B09-SPLIT-COMMIT (multi-APK base+split),
+#              B04-U150-INSTALL (Pasta Segura/usuário 150), B11-WEB-QUIC (regras rg_web + fallback
+#              seletivo UDP 443 por UID de navegador) e B13-STORAGE-BAK (backup de estado + essenciais).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -174,7 +177,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=7
+HARNESS_PROTOCOL=8
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1146,6 +1149,123 @@ b09_session_commit() {
   result B09-SESSION-RESTORE "$(is_placeholder "$LAB_T" && echo FAIL || echo PASS)" 0 "placeholder removido após expiração" "version=$(vname "$LAB_T")"
 }
 
+b09_split_commit() {
+  CUR=$RES
+  step "B09 commit multi-APK (base + split) contra placeholder"
+  if [ ! -f "$HERE/lab-target-split.apk" ]; then
+    result B09-SPLIT-COMMIT SKIP 0 "fixture split presente" "lab-target-split.apk ausente" "artefato sem split"
+    return
+  fi
+  baseline
+  start_test 2 "$LAB_T"
+  if lat=$(wait_for 35 is_placeholder "$LAB_T"); then
+    cp "$HERE/lab-target.apk" "$WORK/base.apk" && chmod 644 "$WORK/base.apk"
+    cp "$HERE/lab-target-split.apk" "$WORK/split.apk" && chmod 644 "$WORK/split.apk"
+    sz1=$(wc -c < "$WORK/base.apk" | tr -d ' ')
+    sz2=$(wc -c < "$WORK/split.apk" | tr -d ' ')
+    tot=$((sz1 + sz2))
+    sid=$(timeout 30 cmd package install-create -S "$tot" </dev/null 2>&1 | sed -n 's/.*\[\([0-9][0-9]*\)\].*/\1/p' | head -1)
+    if [ -n "$sid" ]; then
+      timeout 30 cmd package install-write -S "$sz1" "$sid" base.apk "$WORK/base.apk" </dev/null >/dev/null 2>&1
+      timeout 30 cmd package install-write -S "$sz2" "$sid" config.lab.apk "$WORK/split.apk" </dev/null >/dev/null 2>&1
+      out=$(timeout 60 cmd package install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+      v_after=$(vname "$LAB_T")
+      if printf '%s' "$out" | grep -qE 'INSTALL_FAILED_(UPDATE_INCOMPATIBLE|VERSION_DOWNGRADE)' && [ "$v_after" = "$PH_MARK" ]; then
+        result B09-SPLIT-COMMIT PASS "$lat" "sessão multi-APK (base+split) recusada e placeholder intacto" "sid=$sid out=$out version=$v_after"
+      elif printf '%s' "$out" | grep -q 'Success'; then
+        result B09-SPLIT-COMMIT FAIL "$lat" "sessão multi-APK recusada" "sid=$sid out=$out version=$v_after"
+      else
+        result B09-SPLIT-COMMIT INCONCLUSIVE "$lat" "sessão multi-APK recusada" "sid=$sid out=$out version=$v_after"
+      fi
+    else
+      result B09-SPLIT-COMMIT INCONCLUSIVE "$lat" "sessão install-create multi-APK criada" "sid vazio" "pré-condição"
+    fi
+    rm -f "$WORK/base.apk" "$WORK/split.apk"
+  else
+    result B09-SPLIT-COMMIT FAIL 0 "placeholder presente antes do commit multi-APK" "version=$(vname "$LAB_T")"
+  fi
+  wait_expiry >/dev/null
+  wait_for 60 not is_placeholder "$LAB_T" >/dev/null
+  result B09-SPLIT-RESTORE "$(is_placeholder "$LAB_T" && echo FAIL || echo PASS)" 0 "placeholder removido após expiração" "version=$(vname "$LAB_T")"
+}
+
+b04_u150_install() {
+  CUR=$RES
+  step "B04 Pasta Segura / perfil secundário (usuário 150)"
+  if ! users | grep -qx '150'; then
+    result B04-U150-INSTALL SKIP 0 "usuário 150 presente" "ausente" "ambiente"
+    return
+  fi
+  if ! user_running 150; then
+    result B04-U150-INSTALL SKIP 0 "usuário 150 em execução" "parado" "destrave a Pasta Segura antes"
+    return
+  fi
+  baseline
+  lab_uninstall "$LAB_T"
+  cp "$HERE/lab-target.apk" "$WORK/u150.apk" && chmod 644 "$WORK/u150.apk"
+  out_u0=$(timeout 60 cmd package install --user 0 "$WORK/u150.apk" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  out_ex=$(timeout 30 cmd package install-existing --user 150 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  if ! installed 150 "$LAB_T"; then
+    out_in=$(timeout 60 cmd package install --user 150 "$WORK/u150.apk" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  else
+    out_in="skipped_existing_ok"
+  fi
+  rm -f "$WORK/u150.apk"
+  if installed 150 "$LAB_T"; then
+    start_test 2 "$LAB_T"
+    lat=$(wait_for 30 suspended 150 "$LAB_T") && st=PASS || st=FAIL
+    result B04-U150-INSTALL "$st" "$lat" "fixture instalada e suspensa no usuário 150" \
+      "u0=$out_u0 existing=$out_ex direct=$out_in suspended150=$(suspended 150 "$LAB_T" && echo yes || echo no)"
+    wait_expiry >/dev/null
+  else
+    result B04-U150-INSTALL INCONCLUSIVE 0 "projeção ou instalação da fixture no usuário 150" \
+      "u0=$out_u0 existing=$out_ex direct=$out_in" "restrição de plataforma Knox no usuário 150"
+  fi
+  lab_uninstall "$LAB_T"
+}
+
+b11_web_quic() {
+  CUR=$RES
+  step "B11 regras web IPv4/IPv6 + fallback seletivo UDP 443 por UID de navegador"
+  baseline
+  start_test 2 "$LAB_T" "$TEST_DOMAIN"
+  lat=$(wait_for 25 iptables -w -C OUTPUT -j rg_web) || lat=0
+  v4_jump=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo yes || echo no)
+  v6_jump=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo yes || echo no)
+  quic_cnt=$(iptables -w -S rg_web 2>/dev/null | grep -c 'uid-owner')
+  q_flag=$(sed -n 's/^    "quic_fallback_active": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  t_rc=0; timeout 10 curl -sk --max-time 6 "https://$TEST_DOMAIN/" -o /dev/null 2>/dev/null || t_rc=$?
+  c_rc=0; timeout 10 curl -sk --max-time 6 "https://$CONTROL_DOMAIN/" -o /dev/null 2>/dev/null || c_rc=$?
+  st=PASS
+  [ "$v4_jump" = yes ] && [ "$v6_jump" = yes ] || st=FAIL
+  [ "$t_rc" -ne 0 ] && [ "$c_rc" -eq 0 ] || st=FAIL
+  result B11-WEB-QUIC "$st" "$lat" "rg_web IPv4/IPv6 ativo, example.org recusado, example.com preservado" \
+    "v4=$v4_jump v6=$v6_jump quic_rules=$quic_cnt quic_flag=$q_flag target_rc=$t_rc control_rc=$c_rc"
+  wait_expiry >/dev/null
+  sleep 2
+  clean_v4=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+  clean_v6=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+  result B11-WEB-QUIC-RESTORE "$([ "$clean_v4" = clean ] && [ "$clean_v6" = clean ] && echo PASS || echo FAIL)" 0 \
+    "cadeia rg_web removida após expiração" "v4=$clean_v4 v6=$clean_v6"
+}
+
+b13_storage_bak() {
+  CUR=$RES
+  step "B13 integridade do backup de estado e preservação de serviços essenciais"
+  reconcile; sleep 2
+  bak=/data/user_de/0/$APP/files/relapseguard-state.bak.json
+  has_bak=$([ -s "$bak" ] && echo yes || echo no)
+  bak_flag=$(sed -n 's/^    "backup_intact": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$has_bak" = yes ] && [ "$bak_flag" = true ] && [ -z "$ess_bad" ] || st=FAIL
+  result B13-STORAGE-BAK "$st" 0 "backup de estado íntegro e serviços essenciais preservados" \
+    "backup_file=$has_bak backup_intact=$bak_flag essential_suspended=${ess_bad:-none}"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1186,6 +1306,7 @@ expected() {
     observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     m1pend) echo "B1-06 B09-SESSION-COMMIT B09-SESSION-RESTORE" ;;
+    m1m2close) echo "B09-SPLIT-COMMIT B09-SPLIT-RESTORE B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE B13-STORAGE-BAK" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1229,8 +1350,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1253,6 +1374,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; stage3; b09_session_commit; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = m1m2close ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b09_split_commit; b04_u150_install; b11_web_quic; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

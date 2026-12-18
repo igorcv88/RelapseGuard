@@ -129,7 +129,7 @@ jobs:
           # O shell padrão do Actions usa -e; o laço precisa tratar o código de saída manualmente.
           set +e -uo pipefail
           for attempt in 1 2 3; do
-            ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug 2>&1 | tee gradle.log
+            ./gradlew --no-daemon :core:test detekt :app:lintDebug :app:assembleRelease -PexperimentalE2e=true :fixture:assembleDebug 2>&1 | tee gradle.log
             status=${PIPESTATUS[0]}
             [ "$status" -eq 0 ] && exit 0
             if ! grep -qE "Could not (resolve|GET|HEAD|download|find) .*|Received status code (429|5[0-9][0-9])|Connection reset|Read timed out" gradle.log \
@@ -161,12 +161,28 @@ jobs:
           cp android/fixture/build/outputs/apk/social/debug/fixture-social-debug.apk dist/lab-social.apk
           cp android/fixture/build/outputs/apk/highver/debug/fixture-highver-debug.apk dist/lab-highver.apk
           cp android/fixture/build/outputs/apk/controlv2/debug/fixture-controlv2-debug.apk dist/lab-controlv2.apk
+          # B09: gera split APK sintético mínimo assinado com a mesma chave debug da fixture target.
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          SPLIT_DIR=$(mktemp -d)
+          cat > "$SPLIT_DIR/AndroidManifest.xml" <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="io.github.igorcv88.relapseguard.lab.target"
+              android:versionCode="1"
+              split="config.lab">
+              <application android:hasCode="false" />
+          </manifest>
+          EOF
+          "$BT/aapt2" link -o "$SPLIT_DIR/split.unsigned.apk" -I "$ANDROID_HOME/platforms/android-36/android.jar" --manifest "$SPLIT_DIR/AndroidManifest.xml"
+          "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android --ks-key-alias androiddebugkey --out dist/lab-target-split.apk "$SPLIT_DIR/split.unsigned.apk"
+          rm -rf "$SPLIT_DIR"
           # H05: identidade do build para o preflight do harness (versão, hash, commit, protocolo).
           apk=$(ls dist/RelapseGuard-*.apk)
+          ver_name=$("$BT/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          ver_code=$("$BT/aapt2" dump badging "$apk" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -1)
           {
             echo "commit=${GITHUB_SHA}"
-            echo "version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts | head -1)"
-            echo "version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts | head -1)"
+            echo "version_name=${ver_name}"
+            echo "version_code=${ver_code}"
             echo "apk_sha256=$(sha256sum "$apk" | cut -d' ' -f1)"
             echo "harness_protocol=$(sed -n 's/^HARNESS_PROTOCOL=//p' device/android/rg-harness.sh)"
           } > dist/build-info.txt

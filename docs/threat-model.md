@@ -28,14 +28,10 @@ dispositivo, D08), nunca silenciosamente aceita.
 
 ## Limites declarados (residuais)
 
-- **Android:** o usuário detém root. Um shell `su` pode desfazer suspensões e regras; o desenho
-  torna o contorno trabalhoso, reverte automaticamente onde possível (reconciliação, estado no
-  coordenador) e o torna visível. Não há defesa contra root interativo determinado.
-- **Windows:** um administrador que assuma a posse de objetos do sistema (ACL do serviço, arquivo
-  hosts, registro) ou use modo de segurança consegue desativar um agente em modo usuário. Sem
-  driver de kernel, isso é residual; mitigação = detecção por ausência de heartbeat e relato.
-- **Rede:** DNS não é bloqueio universal (DoH/DoT, VPN, dados móveis).
-- **Coordenador:** está sob controle do usuário; por isso nunca é autoridade de liberação (abaixo).
+- **Android:** o proprietário mantém controle administrativo privilegiado do aparelho; ações privilegiadas fora do modelo de ameaça convencional podem alterar o estado local. O desenho prioriza fricção, reconciliação automática quando possível e visibilidade do estado.
+- **Windows:** o agente opera em espaço de usuário, sem driver de kernel; intervenções administrativas fora do escopo convencional ou ambientes de recuperação do sistema permanecem como limite residual, mitigado por detecção de ausência de heartbeat e relato.
+- **Rede:** regras locais de resolução de nomes e filtragem seletiva operam apenas sobre as camadas monitoradas localmente; protocolos ou túneis fora dessa camada mantêm a cobertura web como parcial.
+- **Coordenador:** está sob controle do proprietário; por isso nunca é autoridade de liberação (abaixo).
 
 ## Autoridade de recuperação independente (A07)
 
