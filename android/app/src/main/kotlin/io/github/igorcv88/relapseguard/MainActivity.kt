@@ -47,6 +47,7 @@ import io.github.igorcv88.relapseguard.core.CoverageStatus
 import io.github.igorcv88.relapseguard.core.ExperimentalState
 import io.github.igorcv88.relapseguard.core.FlowStatus
 import io.github.igorcv88.relapseguard.core.PolicyLimits
+import io.github.igorcv88.relapseguard.core.UninstallStage
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -451,10 +452,21 @@ class MainActivity : ComponentActivity() {
             Text(
                 "Watchdog: eventos ${EventStats.mode} · todos os perfis ${if (snap.crossUserEvents) "sim" else "não"} · " +
                     "alarme exato ${if (alarms) "sim" else "não"} · bateria ${if (pm.isIgnoringBatteryOptimizations(packageName)) "isenta" else "otimizada"} · " +
-                    "backup ${if (snap.backupIntact) "íntegro" else "pendente"} · web QUIC fallback ${if (snap.webQuicFallbackActive) "ativo" else "inativo"} · " +
+                    "backup ${if (snap.backupIntact) "íntegro" else "pendente"} · cofre A10 ${if (snap.vaultOk) "ok (g${snap.vaultGeneration}/e${snap.installEpoch})" else "pendente"} · " +
+                    "proteção desinstalação ${if (snap.uninstallProtectionActive) "ativa" else "inativa"} · " +
+                    "web QUIC fallback ${if (snap.webQuicFallbackActive) "ativo" else "inativo"} · " +
                     "última verificação ${snap.lastReconcileLatencyMs ?: "-"} ms",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (snap.adminDisabledUnexpectedly) {
+                Text("Alerta: proteção contra desinstalação foi desativada fora do fluxo autorizado.", style = MaterialTheme.typography.bodySmall)
+            }
+            if (snap.postReinstallOrphanState) {
+                Text("Alerta: estado do cofre inconsistente após reinstalação; verifique limpeza e recuperação legítima.", style = MaterialTheme.typography.bodySmall)
+            }
+            if (!snap.uninstallProtectionActive && snap.uninstallStage == UninstallStage.PROTECTED) {
+                OutlinedButton(onClick = { enforcer.enableUninstallProtectionAsync() }) { Text("Ativar proteção contra desinstalação (Device Admin)") }
+            }
             if (snap.userCoverage.isNotEmpty()) {
                 Text(
                     "Perfis do aparelho: " + snap.userCoverage.entries.joinToString(" · ") { (u, st) -> "usuário $u ($st)" },
@@ -467,9 +479,16 @@ class MainActivity : ComponentActivity() {
             }
             HorizontalDivider()
             when {
-                snap.agentMode == AgentMode.DEACTIVATED_BY_GRACE -> {
-                    Text("Agente desativado por carência: restrições próprias removidas.", style = MaterialTheme.typography.bodySmall)
+                snap.uninstallStage == UninstallStage.UNINSTALL_UNLOCKED -> {
+                    Text("Limpeza concluída e verificada — pronto para desinstalar (janela temporária de 15 min).", style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Reativar proteção local") }
+                }
+                snap.uninstallStage == UninstallStage.READY_TO_CLEAN || snap.agentMode == AgentMode.DEACTIVATED_BY_GRACE -> {
+                    Text("Desativação autorizada. Confirme a limpeza ordenada e verificada antes de desinstalar.", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { enforcer.prepareUninstallAsync() }) { Text("Preparar para desinstalar") }
+                        OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Reativar proteção") }
+                    }
                 }
                 snap.deactivationGraceRemainingMs != null -> {
                     Text("Desativação voluntária agendada · restante da carência: ${duration(snap.deactivationGraceRemainingMs)}", style = MaterialTheme.typography.bodySmall)

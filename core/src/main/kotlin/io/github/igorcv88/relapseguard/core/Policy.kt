@@ -180,28 +180,66 @@ class PolicyStore(initial: Policy, pending: PendingPolicy? = null) {
  */
 enum class AgentMode { ACTIVE, DEACTIVATED_BY_GRACE }
 
+enum class UninstallStage { PROTECTED, READY_TO_CLEAN, CLEANING, UNINSTALL_UNLOCKED }
+
 data class PendingDeactivation(val anchor: Anchor, val effectiveAtWallMs: Long)
 
 data class AgentLifecycle(
     val mode: AgentMode = AgentMode.ACTIVE,
     val pendingDeactivation: PendingDeactivation? = null,
+    /** B14: autorização antecipada concedida pela autoridade A07 (`uninstall_agent`). */
+    val a07UninstallAuthorized: Boolean = false,
+    /** B14: janela temporária (15 min) em que o DeviceAdmin foi liberado após limpeza verificada. */
+    val uninstallUnlockedUntilWallMs: Long? = null,
 ) {
+    fun isUninstallAuthorized(): Boolean = mode == AgentMode.DEACTIVATED_BY_GRACE || a07UninstallAuthorized
+
+    fun stage(nowWallMs: Long): UninstallStage = when {
+        uninstallUnlockedUntilWallMs != null && nowWallMs < uninstallUnlockedUntilWallMs -> UninstallStage.UNINSTALL_UNLOCKED
+        isUninstallAuthorized() -> UninstallStage.READY_TO_CLEAN
+        else -> UninstallStage.PROTECTED
+    }
+
     fun requestDeactivation(now: Now): AgentLifecycle {
         if (mode == AgentMode.DEACTIVATED_BY_GRACE || pendingDeactivation != null) return this
         val at = (now.trustedWallMs ?: now.wallMs) + PolicyLimits.REDUCTION_GRACE_MS
         return copy(pendingDeactivation = PendingDeactivation(Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS), at))
     }
 
-    fun cancelOrReactivate(): AgentLifecycle = AgentLifecycle(AgentMode.ACTIVE, null)
+    fun authorizeA07Uninstall(): AgentLifecycle = copy(a07UninstallAuthorized = true)
+
+    fun markUninstallUnlocked(nowWallMs: Long, windowMs: Long = UNINSTALL_WINDOW_MS): AgentLifecycle =
+        copy(uninstallUnlockedUntilWallMs = nowWallMs + windowMs)
+
+    fun cancelOrReactivate(): AgentLifecycle = AgentLifecycle(AgentMode.ACTIVE, null, false, null)
 
     fun promote(now: Now): AgentLifecycle {
-        val p = pendingDeactivation ?: return this
-        return if (Countdown.remaining(p.anchor, now) <= 0) {
-            AgentLifecycle(AgentMode.DEACTIVATED_BY_GRACE, null)
+        val clearedWindow = if (uninstallUnlockedUntilWallMs != null && now.wallMs >= uninstallUnlockedUntilWallMs) {
+            copy(uninstallUnlockedUntilWallMs = null)
         } else {
-            copy(pendingDeactivation = p.copy(anchor = Countdown.reanchor(p.anchor, now)))
+            this
+        }
+        val p = clearedWindow.pendingDeactivation ?: return clearedWindow
+        return if (Countdown.remaining(p.anchor, now) <= 0) {
+            clearedWindow.copy(mode = AgentMode.DEACTIVATED_BY_GRACE, pendingDeactivation = null)
+        } else {
+            clearedWindow.copy(pendingDeactivation = p.copy(anchor = Countdown.reanchor(p.anchor, now)))
         }
     }
 
     fun graceRemainingMs(now: Now): Long? = pendingDeactivation?.let { Countdown.remaining(it.anchor, now) }
+
+    companion object {
+        const val UNINSTALL_WINDOW_MS: Long = 15 * 60_000L
+    }
+}
+
+/**
+ * B14 — Portão determinístico de limpeza ordenada. Só autoriza liberar a proteção administrativa
+ * quando há autorização válida (48 h vencidas ou concessão A07) E observação real comprova zero
+ * resíduos próprios (suspensões, placeholders e regras web).
+ */
+object UninstallGate {
+    fun canUnlock(authorized: Boolean, ownedSuspensions: Int, ownedPlaceholders: Int, webRules: Int): Boolean =
+        authorized && ownedSuspensions == 0 && ownedPlaceholders == 0 && webRules == 0
 }

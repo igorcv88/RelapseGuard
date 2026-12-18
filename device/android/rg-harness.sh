@@ -26,6 +26,9 @@
 #              repetir B09-SPLIT nem Instagram — B04-U150-INSTALL (Pasta Segura destravada),
 #              B11-WEB-QUIC + B11-WEB-QUIC-RESTORE (restauração seletiva preservando DATING),
 #              A03-CLOCK-BOOTID (boot_id do kernel + saúde temporal) e B13-STORAGE-BAK.
+#   b14a10     não-destrutivo (protocolo 10, ~3 min): valida B14 (GuardAdminReceiver sem Device Owner,
+#              coexistência com Pasta Segura/essenciais), A10 (cofre AEAD em /data/adb/relapseguard-vault
+#              com permissões 0700/0600, vault_ok=true e simulação isolada) e B11-WEB-QUIC-RESTORE.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -181,7 +184,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=9
+HARNESS_PROTOCOL=10
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1292,6 +1295,48 @@ a03_clock_bootid() {
     "boot_id_source=${boot_src:-none} exact_alarm=${ex_alarm:-none} battery_exempt=${bat_ex:-none} storage_fault=${st_fault:-none} agent_mode=${ag_mode:-none}"
 }
 
+b14_admin_coexist() {
+  CUR=$RES
+  step "B14 administrador mínimo (sem Device Owner) + coexistência Knox/Pasta Segura e essenciais"
+  dpm set-active-admin --user 0 "$APP/$APP.GuardAdminReceiver" </dev/null >/dev/null 2>&1 || true
+  reconcile; sleep 2
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_admin=$(printf '%s\n' "$dp" | grep -q "GuardAdminReceiver" && echo yes || echo no)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  adm_flag=$(sed -n 's/^    "uninstall_protection_active": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  u150_st=$(user_running 150 && echo running || echo stopped)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$has_admin" = yes ] && [ "$has_do" = no ] && [ "$adm_flag" = true ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-ADMIN-COEXIST "$st" 0 "GuardAdminReceiver ativo sem Device Owner, essenciais preservados" \
+    "dumpsys_admin=$has_admin device_owner=$has_do status_flag=${adm_flag:-none} user_150=$u150_st essential_suspended=${ess_bad:-none}"
+}
+
+a10_vault_ok() {
+  CUR=$RES
+  step "A10 cofre AEAD persistente (/data/adb/relapseguard-vault) e simulação isolada não-destrutiva"
+  reconcile; sleep 2
+  vdir=/data/adb/relapseguard-vault
+  v_ok=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_gen=$(sed -n 's/^    "vault_generation": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_ep=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_files=$([ -s "$vdir/master.key" ] && [ -s "$vdir/vault.json" ] && [ -s "$vdir/vault.bak.json" ] && [ -s "$vdir/vault.seq" ] && echo yes || echo no)
+  v_perm=$(stat -c '%a' "$vdir" 2>/dev/null || echo unknown)
+  k_perm=$(stat -c '%a' "$vdir/master.key" 2>/dev/null || echo unknown)
+  # Simulação isolada de diretório sem tocar no cofre principal nem no app instalado.
+  sim=/data/adb/relapseguard-lab-test
+  rm -rf "$sim" && mkdir -p "$sim" && chmod 700 "$sim" && printf 'ok\n' > "$sim/probe" && chmod 600 "$sim/probe"
+  sim_ok=$([ "$(stat -c '%a' "$sim" 2>/dev/null)" = 700 ] && [ "$(stat -c '%a' "$sim/probe" 2>/dev/null)" = 600 ] && echo yes || echo no)
+  rm -rf "$sim"
+  st=PASS
+  [ "$v_ok" = true ] && [ "${v_gen:-0}" -ge 1 ] 2>/dev/null && [ "$v_files" = yes ] && [ "$v_perm" = 700 ] && [ "$k_perm" = 600 ] && [ "$sim_ok" = yes ] || st=FAIL
+  result A10-VAULT-OK "$st" 0 "cofre AEAD íntegro (0700/0600, vault_ok=true, generation>=1) e simulação isolada limpa" \
+    "vault_ok=${v_ok:-none} gen=${v_gen:-0} epoch=${v_ep:-0} files=$v_files dir_perm=$v_perm key_perm=$k_perm sim_ok=$sim_ok"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1334,6 +1379,7 @@ expected() {
     m1pend) echo "B1-06 B09-SESSION-COMMIT B09-SESSION-RESTORE" ;;
     m1m2close) echo "B09-SPLIT-COMMIT B09-SPLIT-RESTORE B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE B13-STORAGE-BAK" ;;
     localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
+    b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1377,8 +1423,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1411,6 +1457,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; b04_u150_install; b11_web_quic; a03_clock_bootid; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14a10 ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b14_admin_coexist; a10_vault_ok; b11_web_quic; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

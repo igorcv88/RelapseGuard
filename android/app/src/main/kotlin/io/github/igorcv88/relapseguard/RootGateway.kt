@@ -222,6 +222,74 @@ class RootGateway(private val ownPackage: String) {
         run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")
     }
 
+    /** B14: ativa o administrador mínimo de dispositivo (sem Device Owner, preservando Knox/Pasta Segura). */
+    fun enableDeviceAdmin(component: String): Boolean {
+        if (!COMPONENT.matches(component)) return false
+        val out = run("dpm set-active-admin --user 0 '$component'")
+        return "success" in out.lowercase()
+    }
+
+    /** A10: leitura bruta do cofre persistente fora do sandbox do APK (`/data/adb/relapseguard-vault`). */
+    data class RawVault(val primary: String?, val backup: String?, val minGeneration: Long)
+
+    /** A10: garante existência da chave mestra (32 bytes, 0600 root:root) sem sobrescrever chave existente. */
+    fun ensureVaultMasterKey(): ByteArray? {
+        val out = run(
+            "mkdir -p $VAULT_DIR && chmod 700 $VAULT_DIR && " +
+                "if [ ! -s $VAULT_DIR/master.key ]; then " +
+                "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > $VAULT_DIR/master.key.tmp && " +
+                "chmod 600 $VAULT_DIR/master.key.tmp && mv $VAULT_DIR/master.key.tmp $VAULT_DIR/master.key && " +
+                "cp $VAULT_DIR/master.key $VAULT_DIR/master.key.bak && chmod 600 $VAULT_DIR/master.key.bak; fi && " +
+                "cat $VAULT_DIR/master.key",
+        ).trim()
+        if (!HEX64.matches(out)) return null
+        return ByteArray(32) { i -> out.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+
+    /** A10: grava envelope AEAD do cofre e contador anti-rollback atomicamente (`0600` root:root). */
+    fun writeVault(envelopeJson: String, generation: Long): Boolean {
+        require(generation >= 1L)
+        val b64 = android.util.Base64.encodeToString(envelopeJson.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val out = run(
+            "mkdir -p $VAULT_DIR && chmod 700 $VAULT_DIR && " +
+                "printf '%s' '$b64' | base64 -d > $VAULT_DIR/vault.json.tmp && chmod 600 $VAULT_DIR/vault.json.tmp && " +
+                "mv $VAULT_DIR/vault.json.tmp $VAULT_DIR/vault.json && " +
+                "cp $VAULT_DIR/vault.json $VAULT_DIR/vault.bak.json && chmod 600 $VAULT_DIR/vault.bak.json && " +
+                "printf '%s\\n' '$generation' > $VAULT_DIR/vault.seq.tmp && chmod 600 $VAULT_DIR/vault.seq.tmp && " +
+                "mv $VAULT_DIR/vault.seq.tmp $VAULT_DIR/vault.seq && echo '@@ok'",
+        )
+        return out.lineSequence().any { it.trim() == "@@ok" }
+    }
+
+    /** A10: lê cofre principal, backup e contador mínimo anti-rollback. */
+    fun readVault(): RawVault {
+        val out = run(
+            "echo '@@seq'; cat $VAULT_DIR/vault.seq 2>/dev/null || echo 0; " +
+                "echo '@@pri'; if [ -s $VAULT_DIR/vault.json ]; then base64 $VAULT_DIR/vault.json | tr -d '\\n'; echo ''; fi; " +
+                "echo '@@bak'; if [ -s $VAULT_DIR/vault.bak.json ]; then base64 $VAULT_DIR/vault.bak.json | tr -d '\\n'; echo ''; fi",
+        )
+        var section = ""
+        var seq = 0L
+        var priB64 = ""
+        var bakB64 = ""
+        for (line in out.lineSequence()) {
+            when (val t = line.trim()) {
+                "@@seq" -> section = "seq"
+                "@@pri" -> section = "pri"
+                "@@bak" -> section = "bak"
+                else -> when (section) {
+                    "seq" -> seq = t.toLongOrNull() ?: seq
+                    "pri" -> if (t.isNotEmpty()) priB64 += t
+                    "bak" -> if (t.isNotEmpty()) bakB64 += t
+                }
+            }
+        }
+        fun decode(b: String): String? = b.takeIf { it.isNotEmpty() }?.let {
+            runCatching { String(android.util.Base64.decode(it, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
+        }
+        return RawVault(decode(priB64), decode(bakB64), seq)
+    }
+
     private fun setSuspended(targets: Set<PackageTarget>, suspended: Boolean) {
         val verb = if (suspended) "suspend" else "unsuspend"
         targets.groupBy { it.userId }.forEach { (user, list) ->
@@ -249,6 +317,8 @@ class RootGateway(private val ownPackage: String) {
 
     companion object {
         private const val TIMEOUT_S = 60L
+        private const val VAULT_DIR = "/data/adb/relapseguard-vault"
+        private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
         val FAMILIES = listOf("iptables", "ip6tables")
         private val COMPONENT = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.\\$]+$")
     }

@@ -1,6 +1,8 @@
 package io.github.igorcv88.relapseguard
 
+import android.app.admin.DevicePolicyManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.SystemClock
 import android.util.Log
 import io.github.igorcv88.relapseguard.core.AgentMode
@@ -42,10 +44,17 @@ import io.github.igorcv88.relapseguard.core.RiskEngine
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
+import io.github.igorcv88.relapseguard.core.SyncCodec
 import io.github.igorcv88.relapseguard.core.SyncCore
+import io.github.igorcv88.relapseguard.core.UninstallGate
+import io.github.igorcv88.relapseguard.core.UninstallStage
+import io.github.igorcv88.relapseguard.core.VaultCodec
+import io.github.igorcv88.relapseguard.core.VaultOpenResult
+import io.github.igorcv88.relapseguard.core.VaultPayload
 import io.github.igorcv88.relapseguard.core.WebRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -88,6 +97,14 @@ data class Snapshot(
     val storageFault: Boolean = false,
     val backupIntact: Boolean = false,
     val bootIdSource: String = "unknown",
+    /** B14/A10: proteção contra desinstalação e cofre persistente AEAD. */
+    val uninstallProtectionActive: Boolean = false,
+    val uninstallStage: UninstallStage = UninstallStage.PROTECTED,
+    val adminDisabledUnexpectedly: Boolean = false,
+    val vaultOk: Boolean = false,
+    val vaultGeneration: Long = 0L,
+    val installEpoch: Int = 1,
+    val postReinstallOrphanState: Boolean = false,
     /** Modo experimental de 2 min (vazio/desarmado em builds estáveis). */
     val experimentalTest: ExperimentalDetectorTest = ExperimentalDetectorTest(),
     val experimentalRemainingMs: Long = 0L,
@@ -124,6 +141,14 @@ class Enforcer private constructor(private val app: Context) {
     @Volatile private var experimentalEventElapsed: Long = -1L
     @Volatile private var experimentalDueElapsed: Long = -1L
     @Volatile private var experimentalApplyRecorded: Boolean = false
+    @Volatile private var adminDisabledUnexpectedly: Boolean = false
+    @Volatile private var vaultOk: Boolean = false
+    @Volatile private var vaultGeneration: Long = 0L
+    @Volatile private var installEpoch: Int = 1
+    @Volatile private var postReinstallOrphanState: Boolean = false
+    @Volatile private var ownedPlaceholderCerts: Set<String> = emptySet()
+    @Volatile private var vaultInitialized: Boolean = false
+    private val appSignerCertSha256: String by lazy { computeAppSignerCertSha256() }
     private var currentTiming: ReconcileTiming? = null
     private val risk = RiskEngine(
         monitored = catalog.enforceablePackages(setOf(Category.INSTAGRAM)) + ContextMonitor.LAB_SOCIAL,
@@ -132,10 +157,111 @@ class Enforcer private constructor(private val app: Context) {
 
     init {
         worker.execute {
+            ensureVaultInitialized()
             val loaded = repo.load()
             profiles = loaded.profiles
             experimentalCache = loaded.experimentalTest.tick(clock.now(), BuildConfig.EXPERIMENTAL_E2E_BUILD)
         }
+    }
+
+    private fun computeAppSignerCertSha256(): String = runCatching {
+        val pi = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val cert = pi.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray() ?: return@runCatching "unknown"
+        MessageDigest.getInstance("SHA-256").digest(cert).joinToString("") { "%02x".format(it) }
+    }.getOrDefault("unknown")
+
+    private fun isAdminActive(): Boolean = runCatching {
+        app.getSystemService(DevicePolicyManager::class.java).isAdminActive(GuardAdminReceiver.componentName(app))
+    }.getOrDefault(false)
+
+    private fun trustedPlaceholderCerts(ourCurrentCert: String?): Set<String> =
+        ownedPlaceholderCerts + setOfNotNull(ourCurrentCert?.lowercase())
+
+    /**
+     * A10: inicializa ou restaura o cofre AEAD externo na partida a frio sem estado local
+     * (pós-reinstalação ou perda total de armazenamento DE), preservando prazos e certificados.
+     */
+    private fun ensureVaultInitialized() {
+        if (vaultInitialized) return
+        vaultInitialized = true
+        val hadLocal = repo.hasLocalState()
+        val master = runCatching { root.ensureVaultMasterKey() }.getOrNull() ?: return
+        val raw = runCatching { root.readVault() }.getOrNull() ?: return
+        val candidateRaw = raw.primary ?: raw.backup
+        if (!hadLocal && candidateRaw != null) {
+            val opened = VaultCodec.open(master, candidateRaw, appSignerCertSha256, raw.minGeneration)
+                .let { first ->
+                    if (first is VaultOpenResult.Ok || raw.backup == null || raw.backup == candidateRaw) first
+                    else VaultCodec.open(master, raw.backup, appSignerCertSha256, raw.minGeneration)
+                }
+            when (opened) {
+                is VaultOpenResult.Ok -> {
+                    val p = opened.payload
+                    val restored = if (p.cleanUninstallPrepared) {
+                        p.state.copy(lifecycle = p.state.lifecycle.cancelOrReactivate())
+                    } else {
+                        p.state
+                    }
+                    repo.save(restored)
+                    val kProf = VaultCodec.deriveProfileHmacKey(master, restored.deviceId)
+                    ProfileKey.importKey(kProf)
+                    p.syncHmacKeyHex?.let { SyncKey.import(it) }
+                    p.syncStateJson?.let { runCatching { syncStore.save(SyncCodec.decode(it)) } }
+                    ownedPlaceholderCerts = p.ownedPlaceholderCertSha256s
+                    installEpoch = p.installEpoch + 1
+                    vaultGeneration = maxOf(p.vaultGeneration, raw.minGeneration)
+                    vaultOk = true
+                    postReinstallOrphanState = false
+                    Log.i(TAG, "A10 vault restored: epoch=$installEpoch gen=$vaultGeneration")
+                }
+                is VaultOpenResult.RollbackDetected, is VaultOpenResult.AuthFailed, is VaultOpenResult.Invalid -> {
+                    postReinstallOrphanState = true
+                    vaultOk = false
+                    Log.w(TAG, "A10 vault restore rejected: $opened")
+                }
+            }
+        } else {
+            // Instalação existente: sincroniza geração e garante chave HKDF para novas instalações limpas.
+            vaultGeneration = raw.minGeneration
+            if (!hadLocal) {
+                val fresh = repo.load()
+                if (!ProfileKey.hasKey()) {
+                    ProfileKey.importKey(VaultCodec.deriveProfileHmacKey(master, fresh.deviceId))
+                }
+            } else if (candidateRaw != null) {
+                val opened = VaultCodec.open(master, candidateRaw, appSignerCertSha256, 0L)
+                if (opened is VaultOpenResult.Ok) {
+                    ownedPlaceholderCerts = opened.payload.ownedPlaceholderCertSha256s
+                    installEpoch = opened.payload.installEpoch
+                    vaultGeneration = maxOf(opened.payload.vaultGeneration, raw.minGeneration)
+                    vaultOk = true
+                }
+            }
+        }
+    }
+
+    private fun persistToVault(s: PersistedState, ourCert: String?, cleanPrepared: Boolean = false) {
+        runCatching {
+            val master = root.ensureVaultMasterKey() ?: return
+            val certs = trustedPlaceholderCerts(ourCert)
+            ownedPlaceholderCerts = certs
+            val nextGen = vaultGeneration + 1L
+            val payload = VaultPayload(
+                state = s,
+                syncStateJson = SyncCodec.encode(syncStore.state()),
+                syncConfigJson = null,
+                syncHmacKeyHex = null,
+                ownedPlaceholderCertSha256s = certs,
+                installEpoch = installEpoch,
+                vaultGeneration = nextGen,
+                cleanUninstallPrepared = cleanPrepared,
+            )
+            val env = VaultCodec.seal(master, payload, appSignerCertSha256)
+            if (root.writeVault(env, nextGen)) {
+                vaultGeneration = nextGen
+                vaultOk = true
+            }
+        }.onFailure { Log.w(TAG, "vault persist skipped: ${it.javaClass.simpleName}") }
     }
 
     /** C04: avaliação síncrona na thread do detector. Determinística e local (C06). */
@@ -291,10 +417,88 @@ class Enforcer private constructor(private val app: Context) {
     }
 
     fun cancelOrReactivateAgentAsync() = worker.execute {
+        adminDisabledUnexpectedly = false
         mutate { s, _ ->
             s.copy(lifecycle = s.lifecycle.cancelOrReactivate()) to "Proteção local ativa"
         }
         reconcile("lifecycle")
+    }
+
+    /** B14: ativa a proteção mínima de DeviceAdmin (políticas vazias, compatível com Knox/Pasta Segura). */
+    fun enableUninstallProtectionAsync() = worker.execute {
+        val msg = try {
+            if (root.enableDeviceAdmin(GuardAdminReceiver.componentFlat(app.packageName))) {
+                adminDisabledUnexpectedly = false
+                "Proteção contra desinstalação ativada"
+            } else {
+                "Não foi possível ativar via root; ative nas configurações de administrador"
+            }
+        } catch (e: RootGateway.RootUnavailable) {
+            "Root indisponível: ${e.message}"
+        }
+        publish(message = msg)
+        reconcile("admin-enable")
+    }
+
+    fun onAdminDisabledAsync() = worker.execute {
+        val s = repo.load()
+        if (!s.lifecycle.isUninstallAuthorized()) {
+            adminDisabledUnexpectedly = true
+            publish(message = "Proteção contra desinstalação desativada fora do fluxo autorizado")
+        }
+        reconcile("admin-disabled")
+    }
+
+    /**
+     * B14: limpeza ordenada e verificada antes de liberar o DeviceAdmin para desinstalação.
+     * Só remove o administrador após comprovar zero suspensões próprias, zero placeholders próprios
+     * e zero regras `rg_web` em observação real.
+     */
+    fun prepareUninstallAsync() = worker.execute {
+        val now = clock.now()
+        var s = repo.load()
+        val promotedLc = s.lifecycle.promote(now)
+        if (!promotedLc.isUninstallAuthorized()) {
+            publish(message = "Desinstalação não autorizada: aguarde a carência de 48 h ou concessão da pessoa de confiança")
+            return@execute
+        }
+        s = s.copy(
+            engine = s.engine.copy(sessions = emptyList(), outbox = emptyList()),
+            policy = s.policy.copy(version = s.policy.version + 1, datingAlwaysBlocked = false),
+            pendingPolicy = null,
+            testTargets = emptyMap(),
+            testDomains = emptyMap(),
+            lifecycle = promotedLc.copy(mode = AgentMode.DEACTIVATED_BY_GRACE),
+        )
+        repo.save(s)
+        _snapshot.value = _snapshot.value.copy(applying = true, applyingStage = "limpeza ordenada para desinstalação")
+        reconcile("prepare-uninstall")
+        runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) }
+
+        val afterState = repo.load()
+        val snap = _snapshot.value
+        val webRulesCount = runCatching { root.webState().ruleCounts.values.sum() }.getOrDefault(1)
+        val canUnlock = UninstallGate.canUnlock(
+            authorized = afterState.lifecycle.isUninstallAuthorized(),
+            ownedSuspensions = afterState.ledger.owned.size,
+            ownedPlaceholders = snap.placeholders.size,
+            webRules = webRulesCount,
+        )
+        if (canUnlock) {
+            val unlocked = afterState.copy(lifecycle = afterState.lifecycle.markUninstallUnlocked(clock.now().wallMs))
+            repo.save(unlocked)
+            persistToVault(unlocked, runCatching { placeholders.ourCertSha256() }.getOrNull(), cleanPrepared = true)
+            runCatching {
+                app.getSystemService(DevicePolicyManager::class.java).removeActiveAdmin(GuardAdminReceiver.componentName(app))
+            }
+            adminDisabledUnexpectedly = false
+            publish(message = "Limpeza concluída e verificada — pronto para desinstalar (janela de 15 min)")
+            reconcile("uninstall-unlocked")
+        } else {
+            publish(
+                message = "Limpeza incompleta (suspensões=${afterState.ledger.owned.size}, placeholders=${snap.placeholders.size}, web=$webRulesCount); proteção mantida",
+            )
+        }
     }
 
     fun clearTestProfilesAsync() = worker.execute {
@@ -369,7 +573,30 @@ class Enforcer private constructor(private val app: Context) {
                 syncStore.save(sync)
                 reconcile("remote")
                 val cov = _snapshot.value.coverage.byCapability.entries.associate { it.key.name.lowercase() to it.value.name.lowercase() }
-                val (sync2, ack) = core.ack(syncStore.state(), inb.seq, cov, System.currentTimeMillis())
+                val snapNow = _snapshot.value
+                val health = mapOf(
+                    "agent_mode" to snapNow.agentMode.name.lowercase(),
+                    "root" to if (snapNow.root == true) "ok" else "unavailable",
+                    "admin" to when {
+                        snapNow.uninstallProtectionActive -> "ok"
+                        snapNow.adminDisabledUnexpectedly -> "disabled_unexpected"
+                        else -> "inactive"
+                    },
+                    "a11y" to when {
+                        !snapNow.policy.detectorDesiredEnabled -> "disabled_by_policy"
+                        snapNow.detectorEnabled && DetectorStats.connectedAtElapsed > 0 -> "ok"
+                        else -> "disconnected_unexpected"
+                    },
+                    "storage" to when {
+                        snapNow.storageFault -> "fault"
+                        snapNow.storageRecovered -> "recovered_from_backup"
+                        snapNow.vaultOk -> "ok"
+                        else -> "local_only"
+                    },
+                    "install_epoch" to snapNow.installEpoch,
+                    "uninstall_stage" to snapNow.uninstallStage.name.lowercase(),
+                )
+                val (sync2, ack) = core.ack(syncStore.state(), inb.seq, cov, System.currentTimeMillis(), health)
                 syncStore.save(sync2)
                 SyncClient.get(app).publishUp(s.deviceId, ack)
             }
@@ -423,7 +650,7 @@ class Enforcer private constructor(private val app: Context) {
             "cancel_permanent" -> noPermanent(s) to "Bloqueio permanente cancelado pela pessoa de confiança"
             "reduce_policy_now" -> (s.pendingPolicy?.let { s.copy(policy = it.policy, pendingPolicy = null) } ?: s) to "Política reduzida sem carência"
             "disable_detector" -> s.also { runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) } } to "Detector desativado"
-            "uninstall_agent" -> noPermanent(endAll) to "Desinstalação liberada: restrições removidas; o app pode ser desinstalado"
+            "uninstall_agent" -> s.copy(lifecycle = s.lifecycle.authorizeA07Uninstall()) to "Desinstalação autorizada pela pessoa de confiança — confirme a limpeza ordenada na interface"
             "change_custodian" -> s to "Troca de pessoa de confiança autorizada"
             else -> s to ""
         }
@@ -657,8 +884,9 @@ class Enforcer private constructor(private val app: Context) {
             ?: return failObserve(s, flow, testPkg, now, t0, reason)
         timing.mark("observe")
         val ourCert = runCatching { placeholders.ourCertSha256() }.getOrNull()
+        val trustedCerts = trustedPlaceholderCerts(ourCert)
         val identity = obs.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.associateWith { pkg ->
-            PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert)
+            PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), trustedCerts)
         }
         val phInstalled = identity.filterValues { it == PlaceholderIdentity.OURS }.keys
         val phUnclear = identity.filterValues { it == PlaceholderIdentity.INCONCLUSIVE }.keys
@@ -750,10 +978,10 @@ class Enforcer private constructor(private val app: Context) {
                     installRes.secondaryStatus.forEach { (uid, st) -> userCov[uid] = st }
                 }
             }
-            // B08: reconfirma identidade (marcador + certificado) no ponto exato da remoção.
+            // B08/A10: reconfirma identidade (marcador + certificado atual ou histórico autenticado do cofre).
             toRemove.forEach { pkg ->
                 val okToRemove = PlaceholderIdentityCheck.classify(
-                    true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert,
+                    true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), trustedCerts,
                 ) == PlaceholderIdentity.OURS
                 if (okToRemove) runCatching { root.removePlaceholder(pkg, Placeholder.VERSION_NAME) }
             }
@@ -761,7 +989,7 @@ class Enforcer private constructor(private val app: Context) {
             val again = observeOrNull(emptySet(), phPlan.toInstall + toRemove)
             if (again != null) {
                 val nowPh = again.versionNames.filterValues { it == Placeholder.VERSION_NAME }.keys.filter { pkg ->
-                    PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), ourCert) ==
+                    PlaceholderIdentityCheck.classify(true, Placeholder.VERSION_NAME, placeholders.installedCertSha256(pkg), trustedCerts) ==
                         PlaceholderIdentity.OURS
                 }.toSet()
                 phFinal = (phFinal - (phPlan.toInstall + toRemove)) + nowPh
@@ -776,6 +1004,7 @@ class Enforcer private constructor(private val app: Context) {
         }
 
         timing.mark("placeholder")
+        if (!repo.storageFault) persistToVault(s, ourCert)
         _snapshot.value = _snapshot.value.copy(applying = true, applyingStage = "regras web")
         val web = reconcileWeb(flow, s, deactivated)
         timing.mark("web")
@@ -985,6 +1214,13 @@ class Enforcer private constructor(private val app: Context) {
         storageFault = repo.storageFault,
         backupIntact = repo.backupIntact(),
         bootIdSource = clock.bootIdSource,
+        uninstallProtectionActive = isAdminActive(),
+        uninstallStage = s.lifecycle.stage(now.wallMs),
+        adminDisabledUnexpectedly = adminDisabledUnexpectedly,
+        vaultOk = vaultOk,
+        vaultGeneration = vaultGeneration,
+        installEpoch = installEpoch,
+        postReinstallOrphanState = postReinstallOrphanState,
         experimentalTest = s.experimentalTest,
         experimentalRemainingMs = s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD),
     )

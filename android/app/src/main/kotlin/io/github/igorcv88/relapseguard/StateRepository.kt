@@ -31,6 +31,8 @@ class StateRepository(context: Context) {
     @Volatile var storageFault: Boolean = false
         private set
 
+    fun hasLocalState(): Boolean = primaryFile.exists() || backupFile.exists()
+
     @Synchronized
     fun load(): PersistedState {
         val primaryMissing = !primaryFile.exists()

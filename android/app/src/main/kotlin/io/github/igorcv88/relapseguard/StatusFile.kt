@@ -146,7 +146,14 @@ object StatusFile {
                     .put("storage_recovered", s.storageRecovered)
                     .put("storage_fault", s.storageFault)
                     .put("backup_intact", s.backupIntact)
-                    .put("boot_id_source", s.bootIdSource),
+                    .put("boot_id_source", s.bootIdSource)
+                    .put("uninstall_protection_active", s.uninstallProtectionActive)
+                    .put("uninstall_stage", s.uninstallStage.name)
+                    .put("admin_disabled_unexpectedly", s.adminDisabledUnexpectedly)
+                    .put("vault_ok", s.vaultOk)
+                    .put("vault_generation", s.vaultGeneration)
+                    .put("install_epoch", s.installEpoch)
+                    .put("post_reinstall_orphan_state", s.postReinstallOrphanState),
             )
         val f = AtomicFile(java.io.File(context.createDeviceProtectedStorageContext().filesDir, NAME))
         val out = f.startWrite()

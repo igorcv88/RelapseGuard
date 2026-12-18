@@ -56,7 +56,9 @@ object StateCodec {
             .put("mode", s.lifecycle.mode.name)
             .put("pending_deactivation", s.lifecycle.pendingDeactivation?.let {
                 JSONObject().put("anchor", anchor(it.anchor)).put("effective_at", it.effectiveAtWallMs)
-            } ?: JSONObject.NULL))
+            } ?: JSONObject.NULL)
+            .put("a07_uninstall_authorized", s.lifecycle.a07UninstallAuthorized)
+            .put("uninstall_unlocked_until", s.lifecycle.uninstallUnlockedUntilWallMs ?: JSONObject.NULL))
         .put("experimental_test", encodeExperimental(s.experimentalTest))
         .toString()
 
@@ -106,7 +108,16 @@ object StateCodec {
                 val pd = j.optJSONObject("pending_deactivation")?.let { p ->
                     PendingDeactivation(anchor(p.getJSONObject("anchor")), p.getLong("effective_at"))
                 }
-                AgentLifecycle(mode, pd)
+                AgentLifecycle(
+                    mode = mode,
+                    pendingDeactivation = pd,
+                    a07UninstallAuthorized = j.optBoolean("a07_uninstall_authorized", false),
+                    uninstallUnlockedUntilWallMs = if (!j.has("uninstall_unlocked_until") || j.isNull("uninstall_unlocked_until")) {
+                        null
+                    } else {
+                        j.getLong("uninstall_unlocked_until")
+                    },
+                )
             } ?: AgentLifecycle(),
             experimentalTest = o.optJSONObject("experimental_test")?.let(::decodeExperimental) ?: ExperimentalDetectorTest(),
         )

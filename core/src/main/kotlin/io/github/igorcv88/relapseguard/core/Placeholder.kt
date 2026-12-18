@@ -130,12 +130,20 @@ object PlaceholderIdentityCheck {
      * @param installed null = leitura inconclusiva; false = ausente em todos os perfis.
      * @param signerSha256 SHA-256 do certificado instalado; null = não foi possível ler.
      */
-    fun classify(installed: Boolean?, versionName: String?, signerSha256: String?, ourSha256: String?): PlaceholderIdentity = when {
+    fun classify(installed: Boolean?, versionName: String?, signerSha256: String?, ourSha256: String?): PlaceholderIdentity =
+        classify(installed, versionName, signerSha256, setOfNotNull(ourSha256))
+
+    /**
+     * A10: aceita o certificado atual do AndroidKeyStore **ou** certificados anteriores deste mesmo
+     * dispositivo autenticados pelo cofre AEAD (`ownedPlaceholderCertSha256s`), permitindo remover
+     * com segurança placeholders de instalações anteriores sem aceitar impostores.
+     */
+    fun classify(installed: Boolean?, versionName: String?, signerSha256: String?, ourSha256s: Set<String>): PlaceholderIdentity = when {
         installed == null -> PlaceholderIdentity.INCONCLUSIVE
         !installed -> PlaceholderIdentity.ABSENT
         versionName != Placeholder.VERSION_NAME -> PlaceholderIdentity.FOREIGN
-        signerSha256 == null || ourSha256 == null -> PlaceholderIdentity.INCONCLUSIVE
-        signerSha256.equals(ourSha256, ignoreCase = true) -> PlaceholderIdentity.OURS
+        signerSha256 == null || ourSha256s.isEmpty() -> PlaceholderIdentity.INCONCLUSIVE
+        ourSha256s.any { signerSha256.equals(it, ignoreCase = true) } -> PlaceholderIdentity.OURS
         else -> PlaceholderIdentity.FOREIGN
     }
 }
