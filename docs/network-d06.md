@@ -27,9 +27,9 @@ seriais ficam fora do repositório.
 - Sem interceptação TLS, sem bloqueio por IP, sem alteração de firmware.
 
 Limite declarado: se o coordenador parar durante uma sessão, o bloco permanece até ele voltar
-(falha fechada, restrita ao escopo e aos clientes). DNS não é bloqueio universal: DoH/DoT no
-navegador, Private DNS do Android, VPN e dados móveis contornam a LAN; por isso a cobertura de
-dispositivo continua nos agentes (Android/Windows).
+(falha fechada, restrita ao escopo e aos clientes). A filtragem de DNS na LAN cobre apenas
+consultas que passam pelo resolvedor configurado na rede local; tráfego fora dessa camada ou
+em redes externas depende dos agentes locais nos dispositivos (Android/Windows).
 
 ## Gateway da operadora (MitraStar GPT-2742GX4X5, firmware Vivo)
 

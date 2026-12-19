@@ -40,10 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.igorcv88.relapseguard.core.AgentMode
 import io.github.igorcv88.relapseguard.core.Capability
+import io.github.igorcv88.relapseguard.core.Category
 import io.github.igorcv88.relapseguard.core.CoverageStatus
+import io.github.igorcv88.relapseguard.core.ExperimentalState
 import io.github.igorcv88.relapseguard.core.FlowStatus
 import io.github.igorcv88.relapseguard.core.PolicyLimits
+import io.github.igorcv88.relapseguard.core.UninstallStage
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -72,6 +76,7 @@ class MainActivity : ComponentActivity() {
         val snap by enforcer.snapshot.collectAsState()
         var confirmStart by remember { mutableStateOf(false) }
         var confirmPermanent by remember { mutableStateOf(false) }
+        var confirmDeactivate by remember { mutableStateOf(false) }
         var elapsedTick by remember { mutableLongStateOf(0L) }
         LaunchedEffect(snap.lastReconcileWallMs) {
             elapsedTick = 0
@@ -82,11 +87,14 @@ class MainActivity : ComponentActivity() {
         }
 
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("RelapseGuard", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                if (BuildConfig.EXPERIMENTAL_E2E_BUILD) "RelapseGuard (${BuildConfig.VERSION_NAME})" else "RelapseGuard",
+                style = MaterialTheme.typography.headlineSmall,
+            )
             StatusCard(snap, elapsedTick)
             snap.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
-            if (snap.flow !is FlowStatus.Locked) {
+            if (snap.agentMode == AgentMode.ACTIVE && snap.flow !is FlowStatus.Locked) {
                 Button(onClick = { confirmStart = true }) {
                     Text("Iniciar proteção agora (${hours(snap.policy.sessionDurationMs)})")
                 }
@@ -94,16 +102,19 @@ class MainActivity : ComponentActivity() {
             CoverageCard(snap)
             PolicyCard(snap, enforcer, onRequestPermanent = { confirmPermanent = true })
             DetectorCard(snap, enforcer)
+            if (BuildConfig.EXPERIMENTAL_E2E_BUILD) {
+                ExperimentalTestCard(snap, enforcer, elapsedTick)
+            }
             CoordinatorCard(snap, enforcer)
-            if (snap.flow !is FlowStatus.Locked) TestCard(enforcer)
-            SystemCard(snap, enforcer)
+            if (snap.agentMode == AgentMode.ACTIVE && snap.flow !is FlowStatus.Locked) TestCard(enforcer)
+            SystemCard(snap, enforcer, onRequestDeactivate = { confirmDeactivate = true })
         }
 
         if (confirmStart) {
             AlertDialog(
                 onDismissRequest = { confirmStart = false },
                 title = { Text("Iniciar proteção?") },
-                text = { Text("Instagram e serviços de relacionamento ficam bloqueados por ${hours(snap.policy.sessionDurationMs)}. Não há cancelamento antecipado.") },
+                text = { Text("As categorias da sessão ficam bloqueadas por ${hours(snap.policy.sessionDurationMs)}. Não há cancelamento antecipado.") },
                 confirmButton = { TextButton(onClick = { confirmStart = false; enforcer.startManualAsync() }) { Text("Iniciar") } },
                 dismissButton = { TextButton(onClick = { confirmStart = false }) { Text("Voltar") } },
             )
@@ -112,7 +123,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { confirmPermanent = false },
                 title = { Text("Bloqueio permanente de relacionamento") },
-                text = { Text("Serviços de relacionamento ficam bloqueados também fora das sessões. Desativar depois exige carência de 48 h.") },
+                text = { Text("Serviços de relacionamento ficam bloqueados também fora das sessões. Instagram permanece livre fora de sessão. Desativar depois exige carência de 48 h.") },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmPermanent = false
@@ -122,22 +133,53 @@ class MainActivity : ComponentActivity() {
                 dismissButton = { TextButton(onClick = { confirmPermanent = false }) { Text("Voltar") } },
             )
         }
+        if (confirmDeactivate) {
+            AlertDialog(
+                onDismissRequest = { confirmDeactivate = false },
+                title = { Text("Solicitar desativação voluntária?") },
+                text = { Text("Após a carência de 48 h, o agente removerá suas próprias suspensões, placeholders e regras web para manutenção ou desinstalação limpa. Você pode cancelar o pedido a qualquer momento durante a carência.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmDeactivate = false
+                        enforcer.requestAgentDeactivationAsync()
+                    }) { Text("Agendar (48 h)") }
+                },
+                dismissButton = { TextButton(onClick = { confirmDeactivate = false }) { Text("Voltar") } },
+            )
+        }
     }
 
     @Composable
     private fun StatusCard(snap: Snapshot, elapsedTick: Long) = Card {
-        Column(Modifier.padding(16.dp)) {
-            when (val f = snap.flow) {
-                null -> Text("Verificando…")
-                is FlowStatus.Locked -> {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            when {
+                snap.agentMode == AgentMode.DEACTIVATED_BY_GRACE -> {
+                    Text("DESATIVADO POR CARÊNCIA", style = MaterialTheme.typography.titleLarge)
+                    Text("Restrições próprias removidas para manutenção ou desinstalação limpa.")
+                }
+                BuildConfig.EXPERIMENTAL_E2E_BUILD && snap.experimentalRemainingMs > 0 -> {
+                    Text("TESTE EXPERIMENTAL ATIVO (2 MIN)", style = MaterialTheme.typography.titleLarge)
+                    Text("Restante: ${duration((snap.experimentalRemainingMs - elapsedTick).coerceAtLeast(0))}")
+                    Text("Instagram suspenso temporariamente; política permanente preservada.", style = MaterialTheme.typography.bodySmall)
+                }
+                snap.flow == null -> Text("Verificando…")
+                snap.flow is FlowStatus.Locked -> {
                     Text(if (snap.testPackage != null) "TESTE ATIVO" else "PROTEÇÃO ATIVA", style = MaterialTheme.typography.titleLarge)
-                    Text("Restante: ${duration((f.remainingMs - elapsedTick).coerceAtLeast(0))}")
+                    Text("Restante: ${duration((snap.flow.remainingMs - elapsedTick).coerceAtLeast(0))}")
                     snap.testPackage?.let { Text("Alvo de teste: $it") }
                 }
-                is FlowStatus.Ready -> {
+                snap.flow is FlowStatus.Ready -> {
                     Text("PRONTO", style = MaterialTheme.typography.titleLarge)
-                    Text(if (f.blocked.isEmpty()) "Nenhum bloqueio ativo" else "Relacionamento bloqueado permanentemente")
+                    Text(if (snap.flow.blocked.isEmpty()) "Nenhum bloqueio ativo" else "Política ativa: relacionamento bloqueado permanentemente")
                 }
+            }
+            if (snap.applying) {
+                Text("Aplicação em andamento: ${snap.applyingStage ?: "reconciliando"}", style = MaterialTheme.typography.bodySmall)
+            }
+            if (snap.storageFault) {
+                Text("Alerta de armazenamento: estado anterior ilegível. Recuperação local via carência de 48 h preservada.", style = MaterialTheme.typography.bodySmall)
+            } else if (snap.storageRecovered) {
+                Text("Armazenamento recuperado automaticamente a partir da cópia de segurança.", style = MaterialTheme.typography.bodySmall)
             }
             Text(
                 when (snap.root) {
@@ -193,17 +235,40 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Incluir relacionamento na sessão temporária", Modifier.weight(1f))
+                val hasDatingInSession = Category.DATING in snap.policy.sessionScope
+                Switch(checked = hasDatingInSession, onCheckedChange = { on ->
+                    val nextScope = if (on) setOf(Category.INSTAGRAM, Category.DATING) else setOf(Category.INSTAGRAM)
+                    enforcer.proposePolicyAsync(snap.policy.copy(version = snap.policy.version + 1, sessionScope = nextScope), false)
+                })
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Relacionamento sempre bloqueado", Modifier.weight(1f))
                 Switch(checked = snap.policy.datingAlwaysBlocked, onCheckedChange = { on ->
                     if (on) onRequestPermanent() else enforcer.proposePolicyAsync(snap.policy.copy(version = snap.policy.version + 1, datingAlwaysBlocked = false), false)
                 })
             }
+            val appStateText = when {
+                !snap.policy.datingAlwaysBlocked -> "Política permanente: inativa"
+                snap.applying -> "Política permanente: ativa · Aplicação: em andamento (${snap.applyingStage ?: "…"})"
+                snap.placeholderFailures.isNotEmpty() -> "Política permanente: ativa · Aplicação: falha parcial (${snap.placeholderFailures.size})"
+                else -> "Política permanente: ativa · Aplicação: concluída"
+            }
+            Text(appStateText, style = MaterialTheme.typography.bodySmall)
             snap.pendingPolicy?.let { p ->
+                val remText = snap.pendingGraceRemainingMs?.let { duration(it) } ?: "48 h"
+                val estText = snap.pendingGraceRemainingMs?.let {
+                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(System.currentTimeMillis() + it))
+                }
                 Text(
-                    "Redução agendada: ${hours(p.sessionDurationMs)}${if (!p.datingAlwaysBlocked && snap.policy.datingAlwaysBlocked) ", relacionamento fora de sessão liberado" else ""}" +
-                        " · previsão ${snap.pendingEffectiveAtMs?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }}",
+                    "Redução agendada: ${hours(p.sessionDurationMs)}" +
+                        (if (!p.datingAlwaysBlocked && snap.policy.datingAlwaysBlocked) ", relacionamento fora de sessão liberado" else "") +
+                        (if (Category.DATING !in p.sessionScope && Category.DATING in snap.policy.sessionScope) ", escopo reduzido" else "") +
+                        (if (!p.detectorDesiredEnabled && snap.policy.detectorDesiredEnabled) ", detector desativado" else "") +
+                        " · restante da carência: $remText" + (estText?.let { " (previsão $it)" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                TextButton(onClick = { enforcer.cancelPendingPolicyAsync() }) { Text("Cancelar redução pendente") }
             }
         }
     }
@@ -214,35 +279,81 @@ class MainActivity : ComponentActivity() {
         var raw by remember { mutableStateOf("") }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Detector de perfis (Instagram)", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Detector governado pela política (desativar exige 48 h)", Modifier.weight(1f))
+                Switch(checked = snap.policy.detectorDesiredEnabled, onCheckedChange = { on ->
+                    enforcer.proposePolicyAsync(snap.policy.copy(version = snap.policy.version + 1, detectorDesiredEnabled = on), false)
+                })
+            }
             val detState = when {
-                !snap.detectorEnabled -> "Detector desativado: perfis cadastrados não disparam a proteção"
+                !snap.policy.detectorDesiredEnabled -> "Detector desativado voluntariamente pela política"
+                !snap.detectorEnabled -> "Proteção degradada: serviço de acessibilidade desativado externamente"
                 DetectorStats.connectedAtElapsed > 0 ->
-                    "Detector ativo e conectado · gatilhos ${DetectorStats.triggers.get()} · " +
-                        "desconexões ${DetectorStats.disconnects.get()} · última decisão ${DetectorStats.lastDecision}"
+                    "Detector ativo e conectado · superfície ${DetectorStats.lastSurface} · gatilhos ${DetectorStats.triggers.get()} · " +
+                        "menus suprimidos ${DetectorStats.managementMenuSuppressed.get()} · desconexões ${DetectorStats.disconnects.get()} · última decisão ${DetectorStats.lastDecision}"
                 else -> "Detector habilitado, aguardando conexão do serviço de acessibilidade"
             }
             Text(detState, style = MaterialTheme.typography.bodySmall)
-            if (!snap.detectorEnabled) {
+            if (snap.policy.detectorDesiredEnabled && !snap.detectorEnabled) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { enforcer.enableDetectorAsync() }) { Text("Ativar (root)") }
                     OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Acessibilidade") }
                 }
             }
-            Text("Ao abrir o perfil ou a conversa de um usuário cadastrado, ou buscá-lo, o app volta à tela inicial e a proteção começa. " +
-                "O nome é guardado só como resumo criptográfico; a lista mostra apenas a inicial e o tamanho. Remover exige 48 h.",
+            Text("Ao abrir perfil ou conversa de um usuário cadastrado, buscá-lo ou focar o compositor de DM, o app volta à tela inicial e inicia a proteção. " +
+                "Menus de gerenciamento (excluir/bloquear) são ignorados. O nome é guardado só como resumo criptográfico. Remover exige 48 h.",
                 style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(value = raw, onValueChange = { raw = it }, label = { Text("Usuário do Instagram") }, singleLine = true)
             OutlinedButton(enabled = raw.isNotBlank(), onClick = { enforcer.addProfileAsync(raw); raw = "" }) { Text("Cadastrar perfil") }
             snap.profiles.filterNot { it.test }.forEach { p ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(p.label, Modifier.weight(1f))
-                    val due = snap.profileRemovals[p.id]
-                    if (due != null) {
-                        Text("remoção ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(due))}", style = MaterialTheme.typography.bodySmall)
+                    val rem = snap.profileGraceRemainingMs[p.id]
+                    if (rem != null) {
+                        Text("restante ${duration(rem)}", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { enforcer.cancelProfileRemovalAsync(p.id) }) { Text("Cancelar") }
                     } else {
                         TextButton(onClick = { enforcer.requestProfileRemovalAsync(p.id) }) { Text("Remover (48 h)") }
                     }
                 }
+            }
+        }
+    }
+
+    /** C3: modo experimental de 2 minutos (presente apenas quando BuildConfig.EXPERIMENTAL_E2E_BUILD == true). */
+    @Composable
+    private fun ExperimentalTestCard(snap: Snapshot, enforcer: Enforcer, elapsedTick: Long) = Card {
+        var profile by remember { mutableStateOf("") }
+        val exp = snap.experimentalTest
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Teste real do detector — 2 minutos (experimental)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Usa o mesmo detector de produção no Instagram real com um perfil institucional público (nunca perfil pessoal cadastrado, sem enviar mensagens). " +
+                    "Bloqueia o Instagram por 2 min em 1 única execução, desarma automaticamente e preserva o bloqueio permanente de relacionamento.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            val stateDesc = when (exp.state) {
+                ExperimentalState.DISARMED -> "Estado: desarmado"
+                ExperimentalState.ARMED -> "Estado: armado para ${exp.targetLabel ?: "-"} (aguardando 1 disparo)"
+                ExperimentalState.RUNNING -> "Estado: em execução (${duration((snap.experimentalRemainingMs - elapsedTick).coerceAtLeast(0))})"
+            }
+            Text(stateDesc, style = MaterialTheme.typography.bodySmall)
+            if (exp.state == ExperimentalState.DISARMED) {
+                OutlinedTextField(value = profile, onValueChange = { profile = it.trim() }, label = { Text("Perfil institucional público") }, singleLine = true)
+                OutlinedButton(enabled = profile.isNotBlank() && snap.flow !is FlowStatus.Locked, onClick = {
+                    enforcer.armExperimentalTestAsync(profile)
+                    profile = ""
+                }) { Text("Armar teste (2 min)") }
+            } else if (exp.state == ExperimentalState.ARMED) {
+                OutlinedButton(onClick = { enforcer.disarmExperimentalTestAsync() }) { Text("Desarmar") }
+            }
+            exp.lastMetrics?.let { m ->
+                Text(
+                    "Última medição · superfície=${m.surface ?: "-"} · contexto=${m.contextKind ?: "-"} · " +
+                        "decisão=${m.decisionLatencyMs} ms · início=${m.protectionStartLatencyMs} ms · " +
+                        "aplicação=${m.effectiveApplyLatencyMs} ms · restauração=${m.restoreLatencyMs} ms",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
     }
@@ -324,9 +435,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SystemCard(snap: Snapshot, enforcer: Enforcer) = Card {
+    private fun SystemCard(snap: Snapshot, enforcer: Enforcer, onRequestDeactivate: () -> Unit) = Card {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Sistema", style = MaterialTheme.typography.titleMedium)
+            Text("Sistema e recuperação", style = MaterialTheme.typography.titleMedium)
             val pm = getSystemService(PowerManager::class.java)
             if (!pm.isIgnoringBatteryOptimizations(packageName)) {
                 OutlinedButton(onClick = {
@@ -337,17 +448,56 @@ class MainActivity : ComponentActivity() {
             if (!WatchdogService.crossUser(this@MainActivity)) {
                 OutlinedButton(onClick = { enforcer.grantCrossUserEventsAsync() }) { Text("Receber eventos de todos os perfis (via root)") }
             }
-            // A08: saúde do enforcement.
             val alarms = getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms()
             Text(
                 "Watchdog: eventos ${EventStats.mode} · todos os perfis ${if (snap.crossUserEvents) "sim" else "não"} · " +
                     "alarme exato ${if (alarms) "sim" else "não"} · bateria ${if (pm.isIgnoringBatteryOptimizations(packageName)) "isenta" else "otimizada"} · " +
+                    "backup ${if (snap.backupIntact) "íntegro" else "pendente"} · cofre A10 ${if (snap.vaultOk) "ok (g${snap.vaultGeneration}/e${snap.installEpoch})" else "pendente"} · " +
+                    "bloqueio nativo PM ${when { snap.pmUninstallBlocked -> "ativo"; snap.pmUninstallBlockSupported == false -> "não suportado"; else -> "inativo" }} · " +
+                    "admin ${if (snap.uninstallProtectionActive) "ativo" else "inativo"} · " +
+                    "web QUIC fallback ${if (snap.webQuicFallbackActive) "ativo" else "inativo"} · " +
                     "última verificação ${snap.lastReconcileLatencyMs ?: "-"} ms",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (snap.adminDisabledUnexpectedly) {
+                Text("Alerta: proteção contra desinstalação foi desativada fora do fluxo autorizado.", style = MaterialTheme.typography.bodySmall)
+            }
+            if (snap.postReinstallOrphanState) {
+                Text("Alerta: estado do cofre inconsistente após reinstalação; verifique limpeza e recuperação legítima.", style = MaterialTheme.typography.bodySmall)
+            }
+            if (!snap.uninstallProtectionActive && snap.uninstallStage == UninstallStage.PROTECTED) {
+                OutlinedButton(onClick = { enforcer.enableUninstallProtectionAsync() }) { Text("Ativar proteção contra desinstalação (Device Admin)") }
+            }
+            if (snap.userCoverage.isNotEmpty()) {
+                Text(
+                    "Perfis do aparelho: " + snap.userCoverage.entries.joinToString(" · ") { (u, st) -> "usuário $u ($st)" },
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             if (!snap.crossUserEvents) {
                 Text("Outros perfis/usuários: suspensão aplicada por usuário; sem eventos desses perfis, a correção depende da varredura periódica.",
                     style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider()
+            when {
+                snap.uninstallStage == UninstallStage.UNINSTALL_UNLOCKED -> {
+                    Text("Limpeza concluída e verificada — pronto para desinstalar (janela temporária de 15 min).", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Reativar proteção local") }
+                }
+                snap.uninstallStage == UninstallStage.READY_TO_CLEAN || snap.agentMode == AgentMode.DEACTIVATED_BY_GRACE -> {
+                    Text("Desativação autorizada. Confirme a limpeza ordenada e verificada antes de desinstalar.", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { enforcer.prepareUninstallAsync() }) { Text("Preparar para desinstalar") }
+                        OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Reativar proteção") }
+                    }
+                }
+                snap.deactivationGraceRemainingMs != null -> {
+                    Text("Desativação voluntária agendada · restante da carência: ${duration(snap.deactivationGraceRemainingMs)}", style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Cancelar desativação") }
+                }
+                else -> {
+                    OutlinedButton(onClick = onRequestDeactivate) { Text("Solicitar desativação do agente (48 h)") }
+                }
             }
             OutlinedButton(onClick = { enforcer.reconcileAsync("ui-manual") }) { Text("Verificar agora") }
         }

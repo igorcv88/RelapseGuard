@@ -70,9 +70,18 @@ class SyncCore(private val deviceId: String, private val mac: EnvelopeMac) {
         return s to out
     }
 
-    /** Confirmação do estado recebido com cobertura por capacidade (sem dados pessoais). */
-    fun ack(sync: SyncState, stateSeq: Long, coverage: Map<String, String>, nowMs: Long): Pair<SyncState, String> =
-        seal(sync, "ack", JSONObject().put("state_seq", stateSeq).put("coverage", JSONObject(coverage)).toString(), nowMs)
+    /** Confirmação do estado recebido com cobertura por capacidade e telemetria sanitizada opcional (sem dados pessoais). */
+    fun ack(
+        sync: SyncState,
+        stateSeq: Long,
+        coverage: Map<String, String>,
+        nowMs: Long,
+        health: Map<String, Any>? = null,
+    ): Pair<SyncState, String> {
+        val body = JSONObject().put("state_seq", stateSeq).put("coverage", JSONObject(coverage))
+        if (!health.isNullOrEmpty()) body.put("health", JSONObject(health))
+        return seal(sync, "ack", body.toString(), nowMs)
+    }
 
     fun requestRecovery(sync: SyncState, action: String, requestId: String, nowMs: Long, validityMs: Long = DEFAULT_VALIDITY_MS): Pair<SyncState, String>? {
         val r = RecoveryRequest(requestId, deviceId, action, iso(nowMs), iso(nowMs + validityMs))

@@ -13,7 +13,12 @@ class CatalogTest {
         val c = shipped()
         assertEquals(emptyList(), CatalogValidator.validate(c))
         assertTrue(c.services.any { it.category == Category.INSTAGRAM })
-        assertTrue(c.services.count { it.category == Category.DATING } >= 4)
+        assertEquals(22, c.services.count { it.category == Category.DATING })
+        assertEquals(24, c.enforceablePackages(setOf(Category.INSTAGRAM, Category.DATING)).size)
+        assertEquals(27, c.enforceableDomains(setOf(Category.INSTAGRAM, Category.DATING)).size)
+        // Todos os pacotes de relacionamento e domínios de relacionamento são official; apenas
+        // cdninstagram.com e instagr.am seguem candidate por cautela contra CDN compartilhada.
+        assertEquals(2, c.pendingVerification())
     }
 
     @Test fun candidatesAreNeverEnforced() {

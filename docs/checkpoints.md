@@ -1,5 +1,71 @@
 # Checkpoints
 
+## Android B14/A10 (`dev/android-m1-closure`) — 18/12/2026 · bloqueio nativo `PackageManagerService` aprovado (`b14pm`, 2/2 PASS)
+
+**Commits validados:** `f7363cc` (`b14a10`, run `50398461813`) e `428a98e` (`b14pm`, run `50406844852`, CI 3/3 verde).
+
+**Evidência física (`0.5.0-exp`, `build_match=yes`, `fixtures_left=0`, `user_0=running`, `user_150=running`, `blocked=DATING`):**
+- `b14a10` (`f7363cc`, protocolo 10): **4/4 PASS** (`B14-ADMIN-COEXIST`, `A10-VAULT-OK` `vault_ok=true gen=6 dir=700 key=600`, `B11-WEB-QUIC` 40 ms, `B11-WEB-QUIC-RESTORE` `test_domain_rules=0 test_curl_rc=0` preservando `DATING`).
+- `b14pm` (`428a98e`, protocolo 11): **2/2 PASS** — `B14-PM-BLOCK-LAB` (`set(true)` → `Failure [DELETE_FAILED_OWNER_BLOCKED]`, `still=yes`; `set(false)` → `Success`, `gone=yes`) e `B14-SELF-PROTECTED` (`pm_uninstall_blocked=true`, `device_owner=no`, `essential_suspended=none`).
+- Implementação preservada sem mecanismos redundantes de antidesinstalação; `context_monitor.xml` permanece restrito ao Instagram e `lab.social`.
+
+**Próxima validação agrupada (`b14a10close`, protocolo 12):** persistência após reinício manual (`B14-REBOOT-PERSIST`) + restauração autenticada a frio do cofre AEAD (`A10-VAULT-COLD-RESTORE`, não destrutiva com cópia de segurança).
+
+## Android M1 (`dev/android-m1-closure`) — 18/12/2026 · fechamento `localclose` (Pasta Segura `user 150` + `boot_id`) e Adendo P0 (`B14`/`A10`)
+
+**Commit validado:** `5d36687` (`0.5.0-exp`, protocolo 9, CI verde nos 3 jobs, run `50393707077`).
+
+**Evidência física (`localclose`, `user_150=running`, `blocked=DATING`, `build_match=yes`, `fixtures_left=0`):**
+- `B04-U150-INSTALL` **PASS** (80 ms): `cmd package install-existing --user 150` projetou a fixture na Pasta Segura/Knox (`installed for user: 150`), placeholder presente em `user 0` e `user 150`, e suspensão efetiva no usuário 150 (`suspended150=yes`).
+- `A03-CLOCK-BOOTID` **PASS**: `boot_id_source=kernel_boot_id`, `exact_alarm=true`, `battery_exempt=true`, `storage_fault=false`, `agent_mode=ACTIVE`.
+- `B11-WEB-QUIC` **PASS** (30 ms): `v4=yes`, `v6=yes`, `quic_rules=1`, `quic_flag=true`, `example.org` recusado (`rc=6`), `example.com` preservado (`rc=0`).
+- `B13-STORAGE-BAK` **PASS**: `backup_file=yes`, `backup_intact=true`, `essential_suspended=none`.
+- `B11-WEB-QUIC-RESTORE` reportou `v4=dirty v6=dirty` por bug de 1 linha no harness (`jget blocked` não casava array JSON multi-linha com `"DATING"`, caindo no ramo que esperava `rg_web` ausente); corrigido em `rg-harness.sh`.
+
+**Adendo P0 incluído no backlog (`B14` e `A10`):** proteção contra desinstalação direta do RelapseGuard e continuidade de estado pós-reinstalação (backup AEAD + tratamento de perda de chaves do AndroidKeyStore). Avaliação investigativa/arquitetural encaminhada ao Carbon antes de implementar mudanças administrativas.
+
+## Android M1/M2 (`dev/android-m1-closure`) — 18/12/2026 · aprovação física `0.5.0-exp` (Instagram real E2E + Play Store/App Manager + `m1m2close`)
+
+**Commit validado:** `953daa1` (`0.5.0-exp`, `versionCode=6`, CI verde nos 3 jobs, run `50378891270`).
+
+**Feito.**
+- Blocos C1–C8: `Countdown` soberano no mesmo boot (`elapsedRealtime` + `/proc/sys/kernel/random/boot_id`), `PolicyStore` com concorrência/cancelamento/carências universais de 48 h + `AgentLifecycle` (desativação voluntária local), `SurfaceClassifier` + `CandidateExtractor` anti-ambiguidade + modo experimental de 2 min isolado por `BuildConfig.EXPERIMENTAL_E2E_BUILD` (com limpeza automática em builds estáveis), `Enforcer.mutate()` imediato, `StateRepository` com backup atômico `.bak.json` e modo fail-safe, catálogo v2 (23 serviços), `install-existing` para perfis secundários, par split-APK, fallback seletivo UDP 443 por UID de navegador e sanitização C6.
+
+**Evidência física aprovada pelo proprietário (`0.5.0-exp`, Android 17 / SDK 37, `build_match=yes`, `fixtures_left=0`):**
+- **Instagram real (modo experimental de 120 s):**
+  - Exposição passiva ao perfil cadastrado durante a rolagem do feed → **PASS** (zero falsos positivos).
+  - Abertura deliberada do perfil pelo feed → **PASS** (acionamento efetivo do bloqueio).
+  - Pesquisa pelo username no Direct e abertura de conversa → **PASS** (acionamento efetivo do bloqueio; latência adicional ~1–2 s no Direct aceita pelo proprietário; sem otimizações desnecessárias nem LSPosed).
+  - Expiração automática da sessão experimental de 120 s e restauração normal do Instagram → **PASS** (política permanente de relacionamento preservada).
+- **Instalação real de apps de relacionamento (`datingAlwaysBlocked` ativo):**
+  - Tentativas de instalação pela Play Store e pelo App Manager recusadas/bloqueadas sem sucesso → **PASS** (estados visuais variáveis da Play Store não comprometeram a proteção e não motivam alteração na arquitetura de placeholders).
+- **Harness `m1m2close` (protocolo 8):**
+  - `B09-SPLIT-COMMIT` **PASS** (110 ms, `INSTALL_FAILED_VERSION_DOWNGRADE`, placeholder intacto) e `B09-SPLIT-RESTORE` **PASS**.
+  - `B11-WEB-QUIC` **PASS** (40 ms, `v4=yes`, `v6=yes`, `quic_rules=1`, `quic_flag=true`, `example.org` recusado `rc=6`, `example.com` preservado `rc=0`).
+  - `B13-STORAGE-BAK` **PASS** (`backup_file=yes`, `backup_intact=true`, `essential_suspended=none`).
+  - `B04-U150-INSTALL` **SKIP** (`user_150=not_running`).
+  - `B11-WEB-QUIC-RESTORE` acusou `v4=dirty v6=dirty` apenas por assert do harness quando `blocked=DATING` permanente está ativo (cadeia `rg_web` mantida para relacionamento); assert corrigido para o modo `localclose` (protocolo 9).
+- *Nota operacional registrada:* erro pontual `"Android System keeps Stopping"` não se repetiu; mantido sem investigação aprofundada por poder ser coincidente com outros serviços simultâneos.
+
+**Não validado / pendente (próxima rodada curta `localclose`, protocolo 9, sem repetir Instagram):**
+- Reconhecimento independente do compositor (`DM_COMPOSER`) e interceptação atômica pré-envio (`C05` permanece `PAR`).
+- `B04-U150-INSTALL` com Pasta Segura destravada, `B11-WEB-QUIC-RESTORE` seletivo preservando `DATING`, `A03-CLOCK-BOOTID`, e validação na UI de cancelamento de carência de 48 h e desativação voluntária local.
+
+## Android M1 (`dev/android-m1-closure`) — 17/12/2026 · B08 remoção reconfirmada e B09 commit de sessão
+
+**Commit:** `4825620` (CI verde nos 3 jobs, run `50131561963`).
+
+**Feito.**
+- `B08` (`Enforcer.kt`): reconfirmação de identidade (`PlaceholderIdentityCheck`, marcador + certificado) no ponto exato da remoção do placeholder.
+- `B04` + `B09` (`rg-harness.sh`): modo curto `m1pend` agrupando `B1-06` (usuário 150) e `B09-SESSION-COMMIT` / `B09-SESSION-RESTORE` (sessão `PackageInstaller` sem `--pkg` com `lab-highver.apk`).
+
+**Evidência física (`4825620`, protocolo 7, `build_match=yes`, com `user_150=running`):**
+- `B1-06-u0` **PASS** (apply 80 ms, revert 2 370 ms, `cross_user=false` — confirma fallback `own_user` + alarme no Android 17/SDK 37).
+- `B1-06-u150` **SKIP** (`not installed` — `cmd package install --user all` não instalou na Pasta Segura/Knox).
+- `B1-06-restore` **PASS** (`still_suspended_users=[]`).
+- `B09-SESSION-COMMIT` **PASS** (30–80 ms, `INSTALL_FAILED_UPDATE_INCOMPATIBLE`, placeholder intacto).
+- `B09-SESSION-RESTORE` **PASS** (remoção na expiração com reconfirmação B08).
+
 ## Android C02–C07 + B13 — 17/12/2026 · detector determinístico no Instagram real (`454.0.0.0.55`)
 
 **Commits (`dev/m3-validation`):** `df9a202` (run `50119710187`), `775c84c` (run `50123053268`), `feb658a` (run `50127526456`). CI verde nos 3 jobs.
@@ -243,7 +309,7 @@ O FAIL de B2-01 (`identity_ours=0`) era uma corrida no harness: o status foi lid
    - expiração automática;
    - abertura normal depois.
 3. Teste de 15 min com reboot no meio. Verificar que a suspensão persiste e que o restante não encurta.
-4. Watchdog: durante um teste, `su -c 'cmd package unsuspend --user 0 <pkg>'` pelo adb deve voltar a ser suspenso em segundos. Repetir no usuário 150 (alarme, até 15 min) se o app estiver instalado lá.
+4. Watchdog: alteração externa de suspensão durante um teste deve ser revertida automaticamente em segundos no usuário 0, e verificada na cobertura periódica do perfil secundário (usuário 150) se o app estiver instalado lá.
 5. Só então, sessão real (`Iniciar proteção agora`) e conferência de Instagram nos usuários presentes.
 
 

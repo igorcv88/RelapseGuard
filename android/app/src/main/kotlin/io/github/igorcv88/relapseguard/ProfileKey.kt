@@ -2,23 +2,44 @@ package io.github.igorcv88.relapseguard
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProtection
 import io.github.igorcv88.relapseguard.core.ProfileDigest
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * C02: resumo dos nomes de usuário com HMAC-SHA256 sob chave não exportável do AndroidKeyStore.
- * O estado guarda só o resumo e um rótulo mascarado; sem a chave deste aparelho o resumo não
- * permite testar nomes candidatos fora dele. A chave não exige desbloqueio, para que o detector
- * funcione após reinício; o texto em claro nunca é persistido nem registrado em log.
+ * C02/A10: resumo dos nomes de usuário com HMAC-SHA256 sob chave não exportável do AndroidKeyStore.
+ * Na restauração pós-reinstalação (A10), a subchave `K_profiles` derivada por HKDF do cofre AEAD é
+ * reimportada no AndroidKeyStore sob este mesmo alias, preservando a correspondência de todos os
+ * perfis cadastrados sem jamais armazenar o nome em claro.
  */
 object ProfileKey : ProfileDigest {
     private const val ALIAS = "relapseguard-profiles"
     private const val ALGORITHM = "HmacSHA256"
 
     @Volatile private var key: SecretKey? = null
+
+    fun hasKey(): Boolean = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        ks.containsAlias(ALIAS)
+    }.getOrDefault(false)
+
+    /** A10: importa subchave HKDF no AndroidKeyStore (não exportável) para continuidade pós-reinstalação. */
+    @Synchronized
+    fun importKey(rawKey: ByteArray): Boolean = runCatching {
+        require(rawKey.size == 32)
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        ks.setEntry(
+            ALIAS,
+            KeyStore.SecretKeyEntry(SecretKeySpec(rawKey, ALGORITHM)),
+            KeyProtection.Builder(KeyProperties.PURPOSE_SIGN).build(),
+        )
+        key = null
+        true
+    }.getOrDefault(false)
 
     private fun key(): SecretKey = key ?: synchronized(this) {
         key ?: run {
