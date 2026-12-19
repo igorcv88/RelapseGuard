@@ -32,6 +32,9 @@
 #   b14pm      curto e não-destrutivo (protocolo 11, ~30 s): prova completa do bloqueio nativo
 #              blockUninstall do PackageManagerService na fixture lab.target (set true -> recusa
 #              DELETE_FAILED_OWNER_BLOCKED -> set false -> uninstall Success) + B14-SELF-PROTECTED.
+#   b14a10close curto e não-destrutivo (protocolo 12, ~30 s): valida persistência após reinício
+#              manual (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
+#              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -187,7 +190,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=11
+HARNESS_PROTOCOL=12
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1397,6 +1400,73 @@ b14_self_protected() {
     "supported=${pm_sup:-none} blocked=${pm_blk:-none} helper=$h_get device_owner=$has_do essential_suspended=${ess_bad:-none}"
 }
 
+b14_reboot_persist() {
+  CUR=$RES
+  step "B14 persistência do bloqueio nativo e do cofre após reinício"
+  h_get=$(pm_block_call get "$APP" 0 | tr '\n' ' ')
+  reconcile; sleep 2
+  pm_blk=$(sed -n 's/^    "pm_uninstall_blocked": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_ok=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  boot_src=$(sed -n 's/^    "boot_id_source": "\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_admin=$(printf '%s\n' "$dp" | grep -q "GuardAdminReceiver" && echo yes || echo no)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  printf '%s' "$h_get" | grep -q 'blocked=true' || st=FAIL
+  [ "$pm_blk" = true ] && [ "$v_ok" = true ] && [ "$boot_src" = kernel_boot_id ] && [ "$has_admin" = yes ] && [ "$has_do" = no ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-REBOOT-PERSIST "$st" 0 "blockUninstall=true, GuardAdmin, cofre AEAD e essenciais preservados após reboot" \
+    "helper=$h_get pm_blk=${pm_blk:-none} admin=$has_admin device_owner=$has_do vault_ok=${v_ok:-none} boot=${boot_src:-none} essential_suspended=${ess_bad:-none}"
+}
+
+epoch_gt() {
+  e_now=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_now=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  [ "$v_now" = true ] && [ "${e_now:-0}" -gt "$1" ] 2>/dev/null
+}
+
+a10_vault_cold_restore() {
+  CUR=$RES
+  step "A10 restauração autenticada a frio do cofre AEAD (simulação segura sem desinstalar)"
+  reconcile; sleep 2
+  de_dir=/data/user_de/0/$APP/files
+  dev0=$(jget device_id)
+  ep0=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  prof0=$(sed -n 's/^    "profiles": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dating0=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
+  v0=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  if [ "$v0" != true ] || [ -z "$dev0" ] || [ -z "$ep0" ]; then
+    result A10-VAULT-COLD-RESTORE INCONCLUSIVE 0 "cofre AEAD íntegro antes da simulação" "vault_ok=${v0:-none} dev=${dev0:-empty} ep=${ep0:-empty}" "pré-condição"
+    return
+  fi
+  # Cópia de segurança temporária antes de limpar apenas o estado local DE.
+  rm -rf "$WORK/safety-bak" && mkdir -p "$WORK/safety-bak"
+  cp "$de_dir"/relapseguard-state*.json "$WORK/safety-bak/" 2>/dev/null || true
+  am force-stop "$APP" </dev/null >/dev/null 2>&1
+  rm -f "$de_dir/relapseguard-state.json" "$de_dir/relapseguard-state.bak.json"
+  reconcile
+  lat=$(wait_for 25 epoch_gt "$ep0") || lat=0
+  dev1=$(jget device_id)
+  ep1=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  prof1=$(sed -n 's/^    "profiles": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dating1=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
+  fault1=$(sed -n 's/^    "storage_fault": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  orphan1=$(sed -n 's/^    "post_reinstall_orphan_state": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  st=PASS
+  [ "$dev1" = "$dev0" ] && [ "${ep1:-0}" -gt "${ep0:-0}" ] 2>/dev/null && [ "$prof1" = "$prof0" ] && [ "$dating1" = "$dating0" ] && [ "$fault1" = false ] && [ "$orphan1" = false ] || st=FAIL
+  if [ "$st" != PASS ]; then
+    # Recuperação automática da cópia de segurança em caso de falha.
+    cp "$WORK/safety-bak"/relapseguard-state*.json "$de_dir/" 2>/dev/null || true
+    reconcile; sleep 2
+  fi
+  rm -rf "$WORK/safety-bak"
+  result A10-VAULT-COLD-RESTORE "$st" "$lat" "cofre AEAD restaura device_id, perfis, DATING e incrementa install_epoch sem storage_fault" \
+    "dev_match=$([ "$dev1" = "$dev0" ] && echo yes || echo no) epoch=${ep0}->${ep1:-none} profiles=${prof0}->${prof1:-none} dating=${dating0}->${dating1} fault=${fault1:-none} orphan=${orphan1:-none}"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1441,6 +1511,7 @@ expected() {
     localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
     b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
     b14pm) echo "B14-PM-BLOCK-LAB B14-SELF-PROTECTED" ;;
+    b14a10close) echo "B14-REBOOT-PERSIST A10-VAULT-COLD-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1484,8 +1555,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b14a10close|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|b14a10close|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1528,6 +1599,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; b14_pm_block_lab; b14_self_protected; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14a10close ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b14_reboot_persist; a10_vault_cold_restore; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

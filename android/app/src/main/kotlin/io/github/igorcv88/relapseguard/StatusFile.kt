@@ -17,6 +17,7 @@ object StatusFile {
         val flow = s.flow
         val o = JSONObject()
             .put("schema", 1)
+            .put("device_id", s.deviceId)
             .put("app_version", BuildConfig.VERSION_NAME)
             .put("experimental_build", BuildConfig.EXPERIMENTAL_E2E_BUILD)
             .put("reason", reason)

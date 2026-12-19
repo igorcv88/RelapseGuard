@@ -1,5 +1,16 @@
 # Checkpoints
 
+## Android B14/A10 (`dev/android-m1-closure`) — 18/12/2026 · bloqueio nativo `PackageManagerService` aprovado (`b14pm`, 2/2 PASS)
+
+**Commits validados:** `f7363cc` (`b14a10`, run `50398461813`) e `428a98e` (`b14pm`, run `50406844852`, CI 3/3 verde).
+
+**Evidência física (`0.5.0-exp`, `build_match=yes`, `fixtures_left=0`, `user_0=running`, `user_150=running`, `blocked=DATING`):**
+- `b14a10` (`f7363cc`, protocolo 10): **4/4 PASS** (`B14-ADMIN-COEXIST`, `A10-VAULT-OK` `vault_ok=true gen=6 dir=700 key=600`, `B11-WEB-QUIC` 40 ms, `B11-WEB-QUIC-RESTORE` `test_domain_rules=0 test_curl_rc=0` preservando `DATING`).
+- `b14pm` (`428a98e`, protocolo 11): **2/2 PASS** — `B14-PM-BLOCK-LAB` (`set(true)` → `Failure [DELETE_FAILED_OWNER_BLOCKED]`, `still=yes`; `set(false)` → `Success`, `gone=yes`) e `B14-SELF-PROTECTED` (`pm_uninstall_blocked=true`, `device_owner=no`, `essential_suspended=none`).
+- Implementação preservada sem mecanismos redundantes de antidesinstalação; `context_monitor.xml` permanece restrito ao Instagram e `lab.social`.
+
+**Próxima validação agrupada (`b14a10close`, protocolo 12):** persistência após reinício manual (`B14-REBOOT-PERSIST`) + restauração autenticada a frio do cofre AEAD (`A10-VAULT-COLD-RESTORE`, não destrutiva com cópia de segurança).
+
 ## Android M1 (`dev/android-m1-closure`) — 18/12/2026 · fechamento `localclose` (Pasta Segura `user 150` + `boot_id`) e Adendo P0 (`B14`/`A10`)
 
 **Commit validado:** `5d36687` (`0.5.0-exp`, protocolo 9, CI verde nos 3 jobs, run `50393707077`).
