@@ -12,7 +12,11 @@
 
 **Após atualizar:** perfis antigos aparecem como não comprovados. Digitar cada um de novo em "Cadastrar perfil" confirma sem duplicar.
 
-**Não validado:** tudo no aparelho e no Windows real. Teste: `b14a10close` (protocolo 15), que passa a exigir reconhecimento de perfil após a restauração. Harness e APK devem ser do mesmo artefato.
+**Evidência física (23/12, `0.5.0-exp`, protocolo 15, build do PR #6 com o conteúdo de `82dead5`, `build_match=yes`, `fixtures_left=0`):** `regress` + `b14pm`, **17 PASS / 0 FAIL / 1 SKIP**.
+- Sem regressão em `B07` (controles, matriz e latência de ~5,0 s até o placeholder), `C02`, `C03`, `C04-SEARCH`, `B1-06-u0` e `B14-PM`. `profile_recognition=VERIFIED` no uso normal.
+- `B1-06-u150` **SKIP**: usuário 150 não estava em execução e a fixture não foi instalada nele.
+
+**Não validado:** as garantias novas desta entrada no aparelho (exceto o reconhecimento de perfil em uso normal) e tudo no Windows real. Teste: `b14a10close` (protocolo 15), que passa a exigir reconhecimento de perfil após a restauração. Harness e APK devem ser do mesmo artefato.
 
 ## Android C03/B13 — 23/12/2026 · acessibilidade sob demanda e religação do detector
 
