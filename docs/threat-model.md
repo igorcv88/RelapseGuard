@@ -19,7 +19,8 @@ reinstalação do sistema e adulteração offline de disco.
 | Desinstalar pela interface normal | Suspensões e placeholders persistem (pertencem ao root); app ausente = sem liberação | Desinstalação exige concessão do custodiante; senha de administrador sozinha não basta |
 | Mudar configurações | Reconciliação por eventos reaplica | Serviço reaplica hosts/políticas; alteração é contada como `tamper` |
 | Matar processo/serviço | Watchdog + alarme exato; estado em armazenamento por dispositivo | Ações de recuperação do serviço; ACL do serviço nega parada a administradores |
-| Reiniciar | Estado e regras reaplicados no boot | Serviço automático; estado persistente |
+| Desligar a acessibilidade do detector | Religada na verificação seguinte (a cada 1 s) com o app monitorado aberto; encerramento forçado do RelapseGuard não é coberto | Não se aplica |
+| Reiniciar | Estado e regras reaplicados no boot; se o root só volta depois, suspensões persistem e regras web esperam por ele | Serviço automático; estado persistente |
 | Apagar o estado local | Coordenador mantém cópia (estado retido); restaurado ao reconectar | Idem |
 | Ferramentas privilegiadas comuns | Ver limite de root abaixo | Ver limite de administrador abaixo |
 
@@ -46,7 +47,8 @@ dispositivo, D08), nunca silenciosamente aceita.
 - O custodiante não tem acesso administrativo geral nem a dados pessoais: vê apenas pedido,
   dispositivo, ação e prazos.
 - Sem custodiante, ou se o custodiante ficar indisponível, vale o caminho com carência de 48 h
-  (inclusive para trocar de custodiante). Manutenção legítima do sistema e recuperação de
+  (inclusive para trocar de custodiante, ou para fixar o primeiro com restrição ativa). A desativação
+  do agente ainda pede confirmação em até 24 h depois da carência; sem ela, o pedido caduca. Manutenção legítima do sistema e recuperação de
   emergência continuam possíveis (procedimento local do proprietário, fora do repositório público).
 
 ## Não objetivos

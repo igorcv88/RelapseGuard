@@ -29,6 +29,8 @@ data class KnownProfile(
     val addedWallMs: Long,
     /** Perfil sintético do harness: só casa em pacotes de laboratório e pode ser removido de imediato. */
     val test: Boolean = false,
+    /** [ProfileKeyCheck] da chave que gerou [digest]; null quando ainda não comprovado (cadastro antigo). */
+    val keyCheck: String? = null,
 )
 
 data class PendingRemoval(val profileId: String, val anchor: Anchor, val effectiveAtWallMs: Long)
@@ -45,6 +47,16 @@ fun interface ProfileDigest {
     fun of(normalized: String): String
 }
 
+/** Verificador público da chave de perfis: resumo de uma constante que nunca é nome de usuário válido. */
+object ProfileKeyCheck {
+    private const val INPUT = "#profile-key-check-v1"
+
+    fun of(digest: ProfileDigest): String = digest.of(INPUT)
+}
+
+/** Capacidade comprovada de reconhecer os perfis reais cadastrados com a chave em uso. */
+enum class ProfileRecognition { NO_PROFILES, VERIFIED, UNVERIFIED, REENROLL }
+
 data class ProfileRegistry(
     val profiles: List<KnownProfile> = emptyList(),
     val pendingRemovals: List<PendingRemoval> = emptyList(),
@@ -57,10 +69,43 @@ data class ProfileRegistry(
 
     fun add(raw: String, id: String, now: Now, digest: ProfileDigest, test: Boolean = false): Pair<ProfileRegistry, ProfileChange> {
         val n = ProfileNormalizer.normalize(raw) ?: return this to ProfileChange.Rejected("nome de usuário inválido")
-        if (match(n, digest) != null) return this to ProfileChange.Rejected("perfil já cadastrado")
+        val check = ProfileKeyCheck.of(digest)
+        match(n, digest)?.let { known ->
+            if (known.keyCheck == check) return this to ProfileChange.Rejected("perfil já cadastrado")
+            return confirm(known.id, check) to ProfileChange.Rejected("perfil já cadastrado; reconhecimento confirmado")
+        }
         if (profiles.size >= MAX_PROFILES) return this to ProfileChange.Rejected("limite de perfis")
-        val p = KnownProfile(id, digest.of(n), ProfileNormalizer.mask(n), now.wallMs, test)
+        val p = KnownProfile(id, digest.of(n), ProfileNormalizer.mask(n), now.wallMs, test, check)
         return copy(profiles = profiles + p) to ProfileChange.Added(p)
+    }
+
+    /** Registra que o perfil acabou de ser reconhecido com a chave cujo verificador é [check]. */
+    fun confirm(profileId: String, check: String) =
+        copy(profiles = profiles.map { if (it.id == profileId) it.copy(keyCheck = check) else it })
+
+    /** [check]: verificador da chave em uso, ou null se ela não pôde ser lida. */
+    fun recognition(check: String?): ProfileRecognition {
+        val real = profiles.filterNot { it.test }
+        return when {
+            real.isEmpty() -> ProfileRecognition.NO_PROFILES
+            check == null -> ProfileRecognition.UNVERIFIED
+            real.any { it.keyCheck != null && it.keyCheck != check } -> ProfileRecognition.REENROLL
+            real.any { it.keyCheck == null } -> ProfileRecognition.UNVERIFIED
+            else -> ProfileRecognition.VERIFIED
+        }
+    }
+
+    /**
+     * Decide se a chave derivada do cofre deve substituir a do aparelho. Vence a que comprovadamente
+     * gerou mais perfis; em empate, [preferExisting]. Sem perfis, usa a derivada, que sobrevive à reinstalação.
+     */
+    fun shouldImportDerivedKey(existingCheck: String?, derivedCheck: String, preferExisting: Boolean): Boolean {
+        if (existingCheck == null) return true
+        if (existingCheck == derivedCheck) return false
+        if (profiles.isEmpty()) return true
+        val existing = profiles.count { it.keyCheck == existingCheck }
+        val derived = profiles.count { it.keyCheck == derivedCheck }
+        return if (existing == derived) !preferExisting else derived > existing
     }
 
     /** Reduz a proteção: perfis reais saem só após a carência; perfis de teste saem de imediato. */

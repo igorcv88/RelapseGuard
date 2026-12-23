@@ -196,4 +196,34 @@ class DetectionTest {
         // Após 48 h o perfil permanece protegido porque a remoção foi cancelada.
         assertEquals(1, cancelled.promote(later(PolicyLimits.REDUCTION_GRACE_MS)).profiles.size)
     }
+
+    @Test fun recognitionIsProvenByTheKeyInUseNotByCount() {
+        val a = ProfileRegistry.saltedSha256("a")
+        val b = ProfileRegistry.saltedSha256("b")
+        val checkA = ProfileKeyCheck.of(a)
+        val checkB = ProfileKeyCheck.of(b)
+        val now = Now(1, 1, "boot-1")
+        assertEquals(ProfileRecognition.NO_PROFILES, ProfileRegistry().add("rg_lab_profile", "t", now, a, test = true).first.recognition(checkA))
+        val reg = ProfileRegistry().add("example.profile", "p", now, a).first
+        assertEquals(ProfileRecognition.VERIFIED, reg.recognition(checkA))
+        assertEquals(ProfileRecognition.REENROLL, reg.recognition(checkB))
+        assertEquals(ProfileRecognition.UNVERIFIED, reg.recognition(null))
+        // Cadastro antigo, sem verificador: digitar de novo comprova sem duplicar.
+        val old = ProfileRegistry(reg.profiles.map { it.copy(keyCheck = null) })
+        assertEquals(ProfileRecognition.UNVERIFIED, old.recognition(checkA))
+        assertEquals(reg, old.add("example.profile", "p2", now, a).first)
+    }
+
+    @Test fun keyThatMadeTheProfilesIsKept() {
+        val a = ProfileRegistry.saltedSha256("a")
+        val reg = ProfileRegistry().add("example.profile", "p", Now(1, 1, "boot-1"), a).first
+        val old = ProfileRegistry(reg.profiles.map { it.copy(keyCheck = null) })
+        val check = ProfileKeyCheck.of(a)
+        assertEquals(false, reg.shouldImportDerivedKey(check, "derived", preferExisting = false))
+        assertEquals(true, reg.shouldImportDerivedKey("other", check, preferExisting = true))
+        assertEquals(true, reg.shouldImportDerivedKey(null, "derived", preferExisting = true))
+        assertEquals(false, old.shouldImportDerivedKey(check, "derived", preferExisting = true))
+        assertEquals(true, old.shouldImportDerivedKey(check, "derived", preferExisting = false))
+        assertEquals(true, ProfileRegistry().shouldImportDerivedKey(check, "derived", preferExisting = true))
+    }
 }

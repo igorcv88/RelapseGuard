@@ -48,6 +48,7 @@ object StateCodec {
         .put("profiles", JSONObject()
             .put("known", JSONArray(s.profiles.profiles.map {
                 JSONObject().put("id", it.id).put("digest", it.digest).put("label", it.label).put("added", it.addedWallMs).put("test", it.test)
+                    .put("key_check", it.keyCheck ?: JSONObject.NULL)
             }))
             .put("pending_removals", JSONArray(s.profiles.pendingRemovals.map {
                 JSONObject().put("id", it.profileId).put("anchor", anchor(it.anchor)).put("effective_at", it.effectiveAtWallMs)
@@ -56,6 +57,9 @@ object StateCodec {
             .put("mode", s.lifecycle.mode.name)
             .put("pending_deactivation", s.lifecycle.pendingDeactivation?.let {
                 JSONObject().put("anchor", anchor(it.anchor)).put("effective_at", it.effectiveAtWallMs)
+            } ?: JSONObject.NULL)
+            .put("deactivation_confirmation", s.lifecycle.confirmation?.let {
+                JSONObject().put("anchor", anchor(it.anchor)).put("confirmed", it.confirmed)
             } ?: JSONObject.NULL)
             .put("a07_uninstall_authorized", s.lifecycle.a07UninstallAuthorized)
             .put("uninstall_unlocked_until", s.lifecycle.uninstallUnlockedUntilWallMs ?: JSONObject.NULL))
@@ -92,7 +96,10 @@ object StateCodec {
                     j.getJSONArray("known").let { a ->
                         (0 until a.length()).map { i ->
                             a.getJSONObject(i).let { k ->
-                                KnownProfile(k.getString("id"), k.getString("digest"), k.getString("label"), k.getLong("added"), k.optBoolean("test"))
+                                KnownProfile(
+                                    k.getString("id"), k.getString("digest"), k.getString("label"), k.getLong("added"), k.optBoolean("test"),
+                                    keyCheck = if (k.isNull("key_check")) null else k.getString("key_check"),
+                                )
                             }
                         }
                     },
@@ -111,6 +118,9 @@ object StateCodec {
                 AgentLifecycle(
                     mode = mode,
                     pendingDeactivation = pd,
+                    confirmation = j.optJSONObject("deactivation_confirmation")?.let { c ->
+                        DeactivationConfirmation(anchor(c.getJSONObject("anchor")), c.getBoolean("confirmed"))
+                    },
                     a07UninstallAuthorized = j.optBoolean("a07_uninstall_authorized", false),
                     uninstallUnlockedUntilWallMs = if (!j.has("uninstall_unlocked_until") || j.isNull("uninstall_unlocked_until")) {
                         null

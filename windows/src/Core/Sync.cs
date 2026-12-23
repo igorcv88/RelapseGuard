@@ -109,11 +109,12 @@ public sealed class SyncCore(string deviceId, Func<byte[], byte[]> mac)
     public void ApplyState(AgentState s, Inbound.State st, AgentEngine eng, Clock c)
     {
         s.Sync.LastStateSeq = st.Seq;
+        var restricted = eng.Blocked(s, c).Count > 0;
         foreach (var r in st.Sessions) s.Count("remote_" + eng.AcceptRemote(s, c, r));
         var y = s.Sync;
         var offered = st.Custodian;
         if (offered is null || offered == y.Custodian) { y.Candidate = null; y.CandidateAnchor = null; }
-        else if (y.Custodian is null) { y.Custodian = offered; s.Count("custodian_pinned"); }
+        else if (y.Custodian is null && !restricted) { y.Custodian = offered; y.Candidate = null; y.CandidateAnchor = null; s.Count("custodian_pinned"); }
         else if (y.ChangeAuthorized) { y.Custodian = offered; y.ChangeAuthorized = false; y.Candidate = null; y.CandidateAnchor = null; s.Count("custodian_changed"); }
         else if (offered != y.Candidate) { y.Candidate = offered; y.CandidateAnchor = Anchor.Start(c, Limits.GraceMs); s.Count("custodian_candidate"); }
         else if (y.CandidateAnchor!.Remaining(c) <= 0) { y.Custodian = offered; y.Candidate = null; y.CandidateAnchor = null; s.Count("custodian_changed_grace"); }

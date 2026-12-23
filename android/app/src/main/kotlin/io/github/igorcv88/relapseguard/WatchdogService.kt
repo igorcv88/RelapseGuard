@@ -24,7 +24,9 @@ import io.github.igorcv88.relapseguard.core.FlowStatus
  * PolicyWatchdog orientado a eventos, independente da UI. Roda enquanto houver restrição:
  * sessão LOCKED, bloqueio permanente (política) ou placeholders instalados. Reage a liberação,
  * instalação, substituição, alteração e remoção de pacotes, reconciliando com debounce. Sem
- * wakelock e sem polling: o fallback periódico é o alarme do [Scheduler].
+ * wakelock e sem polling: o fallback periódico é o alarme do [Scheduler]. Exceção: enquanto o root
+ * estiver ausente, o [Enforcer] sonda o retorno dele, pois nenhum evento o anuncia.
+ * `directBootAware`: sobe já no LOCKED_BOOT_COMPLETED, antes do desbloqueio.
  *
  * Perfis: com INTERACT_ACROSS_USERS concedida via root, recebe eventos de todos os usuários
  * (inclusive 150). Sem ela, só do usuário 0, e o alarme cobre os demais.
@@ -36,6 +38,7 @@ class WatchdogService : Service() {
         Enforcer.get(this).reconcileAsync("watchdog")
     }
     private var registered = false
+    private var guard: DetectorGuard? = null
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             EventStats.received(intent.action)
@@ -74,6 +77,7 @@ class WatchdogService : Service() {
             registerReceiver(receiver, packages, RECEIVER_EXPORTED)
         }
         registered = true
+        guard = DetectorGuard(this).also { it.start() }
         packageManager.packageInstaller.registerSessionCallback(sessions, handler)
         EventStats.mode = if (allUsersActive) "all_users" else "own_user"
         EventStats.registeredAtElapsed = android.os.SystemClock.elapsedRealtime()
@@ -108,14 +112,18 @@ class WatchdogService : Service() {
         val mode = intent?.getStringExtra(EXTRA_MODE)
         val remaining = intent?.getLongExtra(EXTRA_REMAINING, 0L) ?: 0L
         val test = intent?.getStringExtra(EXTRA_TEST)
+        val rootMissing = intent?.getBooleanExtra(EXTRA_ROOT_MISSING, false) ?: false
         try {
-            startForeground(NOTIFICATION_ID, notification(mode, remaining, test), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(NOTIFICATION_ID, notification(mode, remaining, test, rootMissing), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } catch (e: IllegalStateException) {
             // Início em segundo plano negado pelo sistema: o alarme periódico continua cobrindo.
             Log.w("RelapseGuard", "watchdog not started: ${e.javaClass.simpleName}")
+            EventStats.watchdogDenied.incrementAndGet()
+            running = false
             stopSelf()
             return START_NOT_STICKY
         }
+        running = true
         EventStats.watchdogStarts.incrementAndGet()
         // Reinício pelo sistema (START_STICKY entrega intent nula): reconcilia para recalcular o modo.
         if (intent == null) {
@@ -126,6 +134,8 @@ class WatchdogService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
+        guard?.stop()
         if (registered) {
             unregisterReceiver(receiver)
             packageManager.packageInstaller.unregisterSessionCallback(sessions)
@@ -136,7 +146,7 @@ class WatchdogService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(mode: String?, remainingMs: Long, test: String?): Notification {
+    private fun notification(mode: String?, remainingMs: Long, test: String?, rootMissing: Boolean): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Proteção ativa", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -148,8 +158,11 @@ class WatchdogService : Service() {
             mode == MODE_SESSION && test != null -> b.setContentTitle("RelapseGuard · teste").setContentText("App de teste restrito")
             mode == MODE_SESSION -> b.setContentTitle("RelapseGuard · proteção ativa").setContentText("Serviços bloqueados até o fim da sessão")
             mode == MODE_SYNC -> b.setContentTitle("RelapseGuard · coordenado").setContentText("Aguardando gatilhos de outros dispositivos")
+            mode == MODE_DETECTOR -> b.setContentTitle("RelapseGuard · detector").setContentText("Ativo só enquanto o Instagram está aberto")
             else -> b.setContentTitle("RelapseGuard · bloqueio permanente").setContentText("Restrições da política mantidas")
         }
+        // Suspensões já aplicadas persistem sem root, mas regras web e correções não: não afirmar cobertura.
+        if (rootMissing) b.setContentText("Sem root: aguardando o retorno para reaplicar as restrições")
         if (mode == MODE_SESSION) {
             b.setWhen(System.currentTimeMillis() + remainingMs).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
         }
@@ -163,9 +176,11 @@ class WatchdogService : Service() {
         private const val EXTRA_REMAINING = "remaining_ms"
         private const val EXTRA_TEST = "test"
         private const val EXTRA_MODE = "mode"
+        private const val EXTRA_ROOT_MISSING = "root_missing"
         private const val MODE_SESSION = "session"
         private const val MODE_PERMANENT = "permanent"
         private const val MODE_SYNC = "sync"
+        private const val MODE_DETECTOR = "detector"
         private const val USER_ALL = -1
         private const val INTERACT_ACROSS_USERS = "android.permission.INTERACT_ACROSS_USERS"
 
@@ -173,25 +188,51 @@ class WatchdogService : Service() {
         @Volatile var allUsersActive = false
             private set
 
+        /** Verdadeiro entre o startForeground aceito e o fim do serviço. */
+        @Volatile var running = false
+            private set
+
         fun crossUser(context: Context) = context.checkSelfPermission(INTERACT_ACROSS_USERS) == PackageManager.PERMISSION_GRANTED
 
-        fun sync(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean, coordinator: Boolean = false) {
-            val intent = Intent(context, WatchdogService::class.java)
-            val mode = when {
-                flow is FlowStatus.Locked -> MODE_SESSION
-                flow.blocked.isNotEmpty() || placeholders -> MODE_PERMANENT
-                coordinator -> MODE_SYNC
-                else -> null
+        private fun modeFor(flow: FlowStatus, placeholders: Boolean, coordinator: Boolean, detector: Boolean) = when {
+            flow is FlowStatus.Locked -> MODE_SESSION
+            flow.blocked.isNotEmpty() || placeholders -> MODE_PERMANENT
+            coordinator -> MODE_SYNC
+            detector -> MODE_DETECTOR
+            else -> null
+        }
+
+        /**
+         * Sobe o serviço antes do trabalho root, sem nunca pará-lo. A permissão de iniciar em segundo
+         * plano dada por boot ou alarme dura segundos; esperar os comandos root podia esgotá-la.
+         */
+        @Suppress("LongParameterList")
+        fun ensureStarted(
+            context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean,
+            coordinator: Boolean, detector: Boolean, rootMissing: Boolean,
+        ) {
+            if (!running && modeFor(flow, placeholders, coordinator, detector) != null) {
+                sync(context, flow, testPackage, placeholders, coordinator, detector, rootMissing)
             }
+        }
+
+        @Suppress("LongParameterList")
+        fun sync(
+            context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean,
+            coordinator: Boolean, detector: Boolean, rootMissing: Boolean,
+        ) {
+            val intent = Intent(context, WatchdogService::class.java)
+            val mode = modeFor(flow, placeholders, coordinator, detector)
             if (mode == null) {
                 context.stopService(intent)
                 return
             }
-            intent.putExtra(EXTRA_MODE, mode).putExtra(EXTRA_TEST, testPackage)
+            intent.putExtra(EXTRA_MODE, mode).putExtra(EXTRA_TEST, testPackage).putExtra(EXTRA_ROOT_MISSING, rootMissing)
             if (flow is FlowStatus.Locked) intent.putExtra(EXTRA_REMAINING, flow.remainingMs)
             try {
                 context.startForegroundService(intent)
             } catch (e: IllegalStateException) {
+                EventStats.watchdogDenied.incrementAndGet()
                 Log.w("RelapseGuard", "watchdog start denied: ${e.javaClass.simpleName}")
             }
         }

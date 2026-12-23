@@ -34,7 +34,24 @@ class ContextMonitor : AccessibilityService() {
         thread = HandlerThread("rg-context").apply { start() }
         handler = Handler(thread.looper)
         DetectorStats.connectedAtElapsed = SystemClock.elapsedRealtime()
-        Enforcer.get(this).reconcileAsync("detector-connected")
+        DetectorStats.guardEnabledAt.takeIf { it > 0 }?.let {
+            DetectorStats.guardConnectMs.set(SystemClock.elapsedRealtime() - it)
+            DetectorStats.guardEnabledAt = 0
+        }
+        stateChanged("detector-connected")
+        // Ligado com o app já aberto: a tela atual não gera evento novo, então é lida uma vez.
+        INITIAL_SCANS_MS.forEach { handler.postDelayed(::inspectCurrent, it) }
+    }
+
+    private fun inspectCurrent() {
+        val pkg = rootInActiveWindow?.packageName?.toString() ?: return
+        if (pkg in MONITORED) inspect(pkg, EventHint.WINDOW_OR_CONTENT, "", emptyList(), "", "", false, null, SystemClock.elapsedRealtime())
+    }
+
+    /** Sob demanda, ligar e desligar é rotina: só atualiza o estado, sem reconciliação root. */
+    private fun stateChanged(reason: String) {
+        val e = Enforcer.get(this)
+        if (DetectorGuard.active(this)) e.refreshDetectorAsync() else e.reconcileAsync(reason)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
@@ -342,7 +359,7 @@ class ContextMonitor : AccessibilityService() {
         if (::thread.isInitialized) thread.quitSafely()
         DetectorStats.connectedAtElapsed = 0
         DetectorStats.disconnects.incrementAndGet()
-        runCatching { Enforcer.get(this).reconcileAsync("detector-disconnected") }
+        runCatching { stateChanged("detector-disconnected") }
         super.onDestroy()
     }
 
@@ -351,7 +368,14 @@ class ContextMonitor : AccessibilityService() {
         private const val MAX_NODES = 600
         private const val MAX_EVENT_TEXT = 64
         private const val HEADER_BAND_DIVISOR = 6
+        /** Perfil sintético usado pelo harness. */
+        const val LAB_PROFILE = "rg_lab_profile"
         const val LAB_SOCIAL = "io.github.igorcv88.relapseguard.lab.social"
+
+        private val INITIAL_SCANS_MS = longArrayOf(200L, 1_000L)
+
+        /** Os mesmos pacotes de `res/xml/context_monitor.xml`. */
+        val MONITORED = setOf("com.instagram.android", "com.instagram.lite", LAB_SOCIAL)
 
         fun component(pkg: String) = "$pkg/${ContextMonitor::class.java.name}"
     }

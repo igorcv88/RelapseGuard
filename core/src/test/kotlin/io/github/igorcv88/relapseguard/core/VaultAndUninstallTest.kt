@@ -118,7 +118,7 @@ class VaultAndUninstallTest {
         val unlocked = lcA07.markUninstallUnlocked(t0)
         assertEquals(UninstallStage.UNINSTALL_UNLOCKED, unlocked.stage(t0 + 5 * m))
         // Após 15 min a janela expira automaticamente.
-        assertEquals(UninstallStage.READY_TO_CLEAN, unlocked.promote(Now(t0 + 16 * m, 16 * m, "b1")).stage(t0 + 16 * m))
+        assertEquals(UninstallStage.READY_TO_CLEAN, unlocked.promote(Now(t0 + 16 * m, 16 * m, "b1"), false).stage(t0 + 16 * m))
     }
 
     @Test fun ackIncludesOptionalSanitizedHealthAndPreservesLegacyCompatibility() {

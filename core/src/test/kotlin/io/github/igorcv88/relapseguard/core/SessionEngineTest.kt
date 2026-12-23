@@ -157,4 +157,40 @@ class SessionEngineTest {
         val jumpBack = Now(t0 - 30 * 24 * h, 1_000 + 2 * h, "boot-1", trustedWallMs = t0 - 5 * h)
         assertEquals(4 * h, (engine.status(s, jumpBack, policy) as FlowStatus.Locked).remainingMs)
     }
+
+    private fun withTest(at: Now): EngineState {
+        val test = Policy(version = 1, sessionDurationMs = 5 * 60_000L, testPackage = "com.example.test")
+        return engine.startLocal(EngineState(), at, test, 1, EventType.VOLUNTARY, RiskCode.SYNTHETIC_TEST).first
+    }
+
+    @Test fun realTriggerAlwaysStartsFullSession() {
+        val n = now(t0, 1_000)
+        for ((type, risk) in listOf(EventType.RISK_TRIGGER to RiskCode.KNOWN_PROFILE, EventType.VOLUNTARY to RiskCode.VOLUNTARY)) {
+            val (s, r) = engine.startLocal(withTest(n), n, policy, 1, type, risk)
+            val e = assertIs<StartResult.Started>(r).event
+            assertEquals(listOf(e), s.sessions.map { it.event })
+            assertEquals(listOf(e), s.outbox)
+            assertEquals(FlowStatus.Locked(setOf(Category.INSTAGRAM, Category.DATING), 6 * h), engine.status(s, n, policy))
+        }
+    }
+
+    @Test fun sessionWithoutLocalScopeDoesNotReplaceAFullOne() {
+        val n = now(t0, 1_000)
+        val igOnly = Policy(version = 1, sessionScope = setOf(Category.INSTAGRAM))
+        val datingOnly = remote("device-bbbb", t0).copy(scope = setOf(Category.DATING))
+        val (s, _) = engine.acceptRemote(EngineState(), n, datingOnly, igOnly)
+        val (s2, r) = engine.startLocal(s, n, igOnly, 1, EventType.VOLUNTARY, RiskCode.VOLUNTARY)
+        assertIs<StartResult.Started>(r)
+        assertEquals(setOf(Category.INSTAGRAM), engine.status(s2, n, igOnly).blocked)
+    }
+
+    @Test fun testNeverStartsDuringAnySessionAndDoesNotHideOwnRemoteSession() {
+        val n = now(t0, 1_000)
+        val (real, _) = started(n)
+        assertEquals(StartResult.AlreadyLocked, engine.startLocal(real, n, policy, 1, EventType.VOLUNTARY, RiskCode.SYNTHETIC_TEST).second)
+        assertEquals(StartResult.AlreadyLocked, engine.startLocal(withTest(n), n, policy, 1, EventType.VOLUNTARY, RiskCode.SYNTHETIC_TEST).second)
+        assertEquals(RemoteResult.Accepted, engine.acceptRemote(withTest(n), n, remote("device-aaaa", t0), policy).second)
+        assertEquals(0L, engine.protectiveRemainingMs(withTest(n), n))
+        assertEquals(6 * h, engine.protectiveRemainingMs(real, n))
+    }
 }

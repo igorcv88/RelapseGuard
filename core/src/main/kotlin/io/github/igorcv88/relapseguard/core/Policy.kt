@@ -184,9 +184,16 @@ enum class UninstallStage { PROTECTED, READY_TO_CLEAN, CLEANING, UNINSTALL_UNLOC
 
 data class PendingDeactivation(val anchor: Anchor, val effectiveAtWallMs: Long)
 
+/**
+ * Etapa posterior à carência. [confirmed] falso: janela para confirmar; ao fim dela o pedido caduca.
+ * Verdadeiro: confirmado, aguardando a sessão que corria na confirmação; [anchor] é o teto dessa espera.
+ */
+data class DeactivationConfirmation(val anchor: Anchor, val confirmed: Boolean)
+
 data class AgentLifecycle(
     val mode: AgentMode = AgentMode.ACTIVE,
     val pendingDeactivation: PendingDeactivation? = null,
+    val confirmation: DeactivationConfirmation? = null,
     /** B14: autorização antecipada concedida pela autoridade A07 (`uninstall_agent`). */
     val a07UninstallAuthorized: Boolean = false,
     /** B14: janela temporária (15 min) em que o DeviceAdmin foi liberado após limpeza verificada. */
@@ -201,35 +208,70 @@ data class AgentLifecycle(
     }
 
     fun requestDeactivation(now: Now): AgentLifecycle {
-        if (mode == AgentMode.DEACTIVATED_BY_GRACE || pendingDeactivation != null) return this
+        if (mode == AgentMode.DEACTIVATED_BY_GRACE || pendingDeactivation != null || confirmation != null) return this
         val at = (now.trustedWallMs ?: now.wallMs) + PolicyLimits.REDUCTION_GRACE_MS
         return copy(pendingDeactivation = PendingDeactivation(Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS), at))
     }
+
+    /**
+     * Confirma um pedido cuja carência venceu. Com sessão em curso, vale ao fim dela; a espera é fixada
+     * uma única vez, limitada a [CONFIRM_WINDOW_MS]: sessões posteriores não a prolongam.
+     */
+    fun confirmDeactivation(now: Now, sessionRemainingMs: Long): AgentLifecycle {
+        val cur = promote(now, sessionRemainingMs > 0)
+        val c = cur.confirmation ?: return cur
+        return when {
+            c.confirmed -> cur
+            sessionRemainingMs <= 0 -> cur.deactivated()
+            else -> cur.copy(
+                confirmation = DeactivationConfirmation(Countdown.start(now, minOf(sessionRemainingMs, CONFIRM_WINDOW_MS)), confirmed = true),
+            )
+        }
+    }
+
+    private fun deactivated() = copy(mode = AgentMode.DEACTIVATED_BY_GRACE, pendingDeactivation = null, confirmation = null)
 
     fun authorizeA07Uninstall(): AgentLifecycle = copy(a07UninstallAuthorized = true)
 
     fun markUninstallUnlocked(nowWallMs: Long, windowMs: Long = UNINSTALL_WINDOW_MS): AgentLifecycle =
         copy(uninstallUnlockedUntilWallMs = nowWallMs + windowMs)
 
-    fun cancelOrReactivate(): AgentLifecycle = AgentLifecycle(AgentMode.ACTIVE, null, false, null)
+    fun cancelOrReactivate(): AgentLifecycle = AgentLifecycle()
 
-    fun promote(now: Now): AgentLifecycle {
+    /** Avança prazos. A carência vencida só abre a confirmação; nunca desativa por si. */
+    fun promote(now: Now, sessionActive: Boolean): AgentLifecycle {
         val clearedWindow = if (uninstallUnlockedUntilWallMs != null && now.wallMs >= uninstallUnlockedUntilWallMs) {
             copy(uninstallUnlockedUntilWallMs = null)
         } else {
             this
         }
+        clearedWindow.confirmation?.let { return clearedWindow.promoteConfirmation(it, now, sessionActive) }
         val p = clearedWindow.pendingDeactivation ?: return clearedWindow
         return if (Countdown.remaining(p.anchor, now) <= 0) {
-            clearedWindow.copy(mode = AgentMode.DEACTIVATED_BY_GRACE, pendingDeactivation = null)
+            clearedWindow.copy(
+                pendingDeactivation = null,
+                confirmation = DeactivationConfirmation(Countdown.start(now, CONFIRM_WINDOW_MS), confirmed = false),
+            )
         } else {
             clearedWindow.copy(pendingDeactivation = p.copy(anchor = Countdown.reanchor(p.anchor, now)))
         }
     }
 
+    private fun promoteConfirmation(c: DeactivationConfirmation, now: Now, sessionActive: Boolean): AgentLifecycle {
+        val expired = Countdown.remaining(c.anchor, now) <= 0
+        return when {
+            c.confirmed && (expired || !sessionActive) -> deactivated()
+            expired -> copy(confirmation = null)
+            else -> copy(confirmation = c.copy(anchor = Countdown.reanchor(c.anchor, now)))
+        }
+    }
+
     fun graceRemainingMs(now: Now): Long? = pendingDeactivation?.let { Countdown.remaining(it.anchor, now) }
 
+    fun confirmationRemainingMs(now: Now): Long? = confirmation?.let { Countdown.remaining(it.anchor, now) }
+
     companion object {
+        const val CONFIRM_WINDOW_MS: Long = 24 * PolicyLimits.HOUR_MS
         const val UNINSTALL_WINDOW_MS: Long = 15 * 60_000L
     }
 }

@@ -42,6 +42,7 @@ sealed interface RemoteResult {
  * Regras de sessão, sem I/O. Invariantes:
  * - prazo restante nunca passa da duração autorizada da sessão;
  * - duplicata, retry ou novo gatilho durante LOCKED não prolonga nem encurta;
+ * - gatilho real sem sessão protetora ativa sempre inicia a sessão completa; sessão de teste cede lugar;
  * - evento expirado não ressuscita; outbox não reativa evento antigo;
  * - prazo controlado por [Countdown]: relógio do sistema não encurta nem prolonga sessões.
  */
@@ -82,8 +83,10 @@ class SessionEngine(
         type: EventType,
         risk: RiskCode,
     ): Pair<EngineState, StartResult> {
-        val s = tick(state, now)
-        if (s.sessions.isNotEmpty()) return s to StartResult.AlreadyLocked
+        val current = tick(state, now)
+        val s = if (risk == RiskCode.SYNTHETIC_TEST) current else withoutTests(current)
+        val busy = if (risk == RiskCode.SYNTHETIC_TEST) s.sessions.isNotEmpty() else s.sessions.any(::protects)
+        if (busy) return s to StartResult.AlreadyLocked
         val event = SessionEvent(
             eventId = newId(),
             sessionId = newId(),
@@ -123,7 +126,7 @@ class SessionEngine(
         val reference = now.trustedWallMs ?: now.wallMs
         val leftByWall = event.expiresAtMs - reference
         if (leftByWall <= 0) return s.copy(seenEvents = seen) to RemoteResult.Expired
-        if (s.sessions.any { it.event.deviceId == event.deviceId }) {
+        if (s.sessions.any { it.event.deviceId == event.deviceId && it.event.riskCode != RiskCode.SYNTHETIC_TEST }) {
             return s.copy(seenEvents = seen) to RemoteResult.SameOriginActive
         }
         // Escopo pré-autorizado localmente: o evento não amplia o que esta política aceita.
@@ -135,6 +138,17 @@ class SessionEngine(
         )
         return s.copy(sessions = s.sessions + ts, seenEvents = seen) to RemoteResult.Accepted
     }
+
+    /** Maior prazo restante entre as sessões que restringem categorias reais; 0 quando não há nenhuma. */
+    fun protectiveRemainingMs(state: EngineState, now: Now): Long =
+        state.sessions.filter(::protects).maxOfOrNull { remaining(it, now) } ?: 0L
+
+    private fun protects(ts: TrackedSession) = ts.appliedScope.isNotEmpty()
+
+    private fun withoutTests(s: EngineState) = s.copy(
+        sessions = s.sessions.filterNot { it.event.riskCode == RiskCode.SYNTHETIC_TEST },
+        outbox = s.outbox.filterNot { it.riskCode == RiskCode.SYNTHETIC_TEST },
+    )
 
     /** Confirmação do coordenador: remove do outbox, nunca altera prazo. */
     fun acknowledge(state: EngineState, eventId: String): EngineState =
