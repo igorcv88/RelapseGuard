@@ -38,6 +38,8 @@ import io.github.igorcv88.relapseguard.core.PlaceholderPlanner
 import io.github.igorcv88.relapseguard.core.Policy
 import io.github.igorcv88.relapseguard.core.PolicyStore
 import io.github.igorcv88.relapseguard.core.ProfileChange
+import io.github.igorcv88.relapseguard.core.ProfileKeyCheck
+import io.github.igorcv88.relapseguard.core.ProfileRecognition
 import io.github.igorcv88.relapseguard.core.ProfileRegistry
 import io.github.igorcv88.relapseguard.core.ProposalResult
 import io.github.igorcv88.relapseguard.core.ReconcilePlanner
@@ -49,6 +51,7 @@ import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
 import io.github.igorcv88.relapseguard.core.SyncCodec
+import io.github.igorcv88.relapseguard.core.SyncConfigRule
 import io.github.igorcv88.relapseguard.core.SyncCore
 import io.github.igorcv88.relapseguard.core.UninstallGate
 import io.github.igorcv88.relapseguard.core.UninstallStage
@@ -91,6 +94,8 @@ data class Snapshot(
     val userCoverage: Map<Int, String> = emptyMap(),
     /** Perfis conhecidos: só rótulos mascarados e ids técnicos. */
     val profiles: List<KnownProfile> = emptyList(),
+    val profileRecognition: ProfileRecognition = ProfileRecognition.NO_PROFILES,
+    val testProfileRecognized: Boolean = false,
     val profileRemovals: Map<String, Long> = emptyMap(),
     val profileGraceRemainingMs: Map<String, Long> = emptyMap(),
     val detectorEnabled: Boolean = false,
@@ -99,6 +104,9 @@ data class Snapshot(
     /** Fluxo legítimo de desativação voluntária e integridade de armazenamento. */
     val agentMode: AgentMode = AgentMode.ACTIVE,
     val deactivationGraceRemainingMs: Long? = null,
+    /** Etapa após a carência: restante e se já foi confirmada. */
+    val deactivationConfirmRemainingMs: Long? = null,
+    val deactivationConfirmed: Boolean = false,
     val storageRecovered: Boolean = false,
     val storageFault: Boolean = false,
     val backupIntact: Boolean = false,
@@ -162,6 +170,7 @@ class Enforcer private constructor(private val app: Context) {
 
     /** Lido antes de qualquer carga: [StateRepository.load] cria estado novo quando não há nenhum. */
     private val hadLocalAtStart = repo.hasLocalState()
+    private val hadProfileKeyAtStart = ProfileKey.hasKey() == true
 
     /** B13: sondagem do retorno do root. Relógio de uptime: não acorda o aparelho em repouso. */
     private val rootProbeHandler = Handler(Looper.getMainLooper())
@@ -266,17 +275,24 @@ class Enforcer private constructor(private val app: Context) {
      * A10: inicializa ou restaura o cofre AEAD externo na partida a frio sem estado local
      * (pós-reinstalação ou perda total de armazenamento DE), preservando prazos e certificados.
      * Só conta como inicializado depois de ler o cofre: sem root na partida, tenta de novo quando ele
-     * voltar. [late]: já existe estado criado nesse intervalo. Devolve true se o estado foi restaurado.
+     * voltar. [late]: já existe estado criado nesse intervalo. Também roda sempre que o estado local estiver
+     * ilegível. Devolve true se o estado foi substituído.
      */
+    @Suppress("ReturnCount", "LongMethod", "CyclomaticComplexMethod")
     private fun ensureVaultInitialized(late: Boolean): Boolean {
-        if (vaultInitialized) return false
+        if (repo.storageFault) {
+            repo.load()
+            if (!repo.storageFault) return true // voltou a ser legível: quem chamou recomeça a partir dele
+        }
+        val fault = repo.storageFault
+        if (vaultInitialized && !fault) return false
         val master = runCatching { root.ensureVaultMasterKey() }.getOrNull() ?: return false
         val raw = runCatching { root.readVault() }.getOrNull() ?: return false
         vaultInitialized = true
         val candidateRaw = raw.primary ?: raw.backup
         // Cofre de outro deviceId: o estado local nasceu numa partida anterior sem root e não o substitui.
         val vaultDevice = candidateRaw?.let { VaultCodec.open(master, it, appSignerCertSha256, 0L) as? VaultOpenResult.Ok }?.payload?.state?.deviceId
-        val hadLocal = hadLocalAtStart && (vaultDevice == null || vaultDevice == repo.load().deviceId)
+        val hadLocal = !fault && hadLocalAtStart && (vaultDevice == null || vaultDevice == repo.load().deviceId)
         if (!hadLocal && candidateRaw != null) {
             val opened = VaultCodec.open(master, candidateRaw, appSignerCertSha256, raw.minGeneration)
                 .let { first ->
@@ -291,16 +307,23 @@ class Enforcer private constructor(private val app: Context) {
                     } else {
                         p.state
                     }
-                    val local = if (late) repo.load() else null
-                    repo.save(if (local != null) LateRestore.merge(restored, local) else restored)
+                    val local = if (late || fault) repo.load() else null
+                    val merged = when {
+                        local == null -> restored
+                        fault -> LateRestore.mergeProvisional(restored, local)
+                        else -> LateRestore.merge(restored, local)
+                    }
+                    repo.restore(merged)
                     if (local != null && local.profiles.profiles.isNotEmpty()) {
                         // Resumos feitos com a chave provisória não casam com a chave do cofre.
                         publish(message = "Estado anterior restaurado; recadastre os perfis adicionados sem root")
                     }
-                    val kProf = VaultCodec.deriveProfileHmacKey(master, restored.deviceId)
-                    ProfileKey.importKey(kProf)
-                    p.syncHmacKeyHex?.let { SyncKey.import(it) }
-                    p.syncStateJson?.let { runCatching { syncStore.save(SyncCodec.decode(it)) } }
+                    alignProfileKey(merged, master, preferExisting = hadProfileKeyAtStart && (fault || !hadLocalAtStart))
+                    if (!fault) {
+                        // Na falha só do estado local, a sincronização tem arquivo próprio e mais recente.
+                        p.syncHmacKeyHex?.let { SyncKey.import(it) }
+                        p.syncStateJson?.let { runCatching { syncStore.save(SyncCodec.decode(it)) } }
+                    }
                     ownedPlaceholderCerts = p.ownedPlaceholderCertSha256s
                     installEpoch = p.installEpoch + 1
                     vaultGeneration = maxOf(p.vaultGeneration, raw.minGeneration)
@@ -313,17 +336,28 @@ class Enforcer private constructor(private val app: Context) {
                     postReinstallOrphanState = true
                     vaultOk = false
                     Log.w(TAG, "A10 vault restore rejected: $opened")
+                    val kept = runCatching { root.setAsideVault() }.getOrDefault(false)
+                    if (!kept) {
+                        vaultInitialized = false
+                        return false
+                    }
+                    vaultGeneration = raw.minGeneration
+                    if (fault) {
+                        startOver(master)
+                        return true
+                    }
+                    alignProfileKey(repo.load(), master, preferExisting = true)
                 }
             }
+        } else if (fault) {
+            vaultGeneration = raw.minGeneration
+            startOver(master)
+            return true
         } else {
             // Instalação existente: sincroniza geração e garante chave HKDF para novas instalações limpas.
             vaultGeneration = raw.minGeneration
-            if (!hadLocal) {
-                val fresh = repo.load()
-                if (!ProfileKey.hasKey()) {
-                    ProfileKey.importKey(VaultCodec.deriveProfileHmacKey(master, fresh.deviceId))
-                }
-            } else if (candidateRaw != null) {
+            alignProfileKey(repo.load(), master, preferExisting = true)
+            if (hadLocal && candidateRaw != null) {
                 val opened = VaultCodec.open(master, candidateRaw, appSignerCertSha256, 0L)
                 if (opened is VaultOpenResult.Ok) {
                     ownedPlaceholderCerts = opened.payload.ownedPlaceholderCertSha256s
@@ -336,9 +370,27 @@ class Enforcer private constructor(private val app: Context) {
         return false
     }
 
+    /** Nem o estado local nem o cofre são legíveis: recomeça restritivo, com a saída normal de 48 h. */
+    private fun startOver(master: ByteArray) {
+        repo.adoptProvisional()
+        alignProfileKey(repo.load(), master, preferExisting = true)
+        publish(message = "Estado anterior irrecuperável e guardado à parte; revise a política e recadastre os perfis")
+    }
+
+    /** A10/C02: mantém em uso a chave que de fato reconhece os perfis de [s]. */
+    private fun alignProfileKey(s: PersistedState, master: ByteArray, preferExisting: Boolean) {
+        val has = ProfileKey.hasKey() ?: return
+        val existing = if (has) ProfileKey.check() ?: return else null
+        if (s.profiles.profiles.isEmpty() && s.experimentalTest.state != ExperimentalState.DISARMED && existing != null) return
+        val derived = VaultCodec.deriveProfileHmacKey(master, s.deviceId)
+        val derivedCheck = ProfileKeyCheck.of(VaultCodec.profileDigest(derived))
+        if (s.profiles.shouldImportDerivedKey(existing, derivedCheck, preferExisting)) ProfileKey.importKey(derived)
+    }
+
     private fun persistToVault(s: PersistedState, ourCert: String?, cleanPrepared: Boolean = false) {
         // Cofre ainda não lido: gravar agora reiniciaria a geração e perderia os certificados históricos.
-        if (!vaultInitialized) return
+        // Estado provisório nunca substitui o último estado bom.
+        if (!vaultInitialized || repo.storageFault) return
         runCatching {
             val master = root.ensureVaultMasterKey() ?: return
             val certs = trustedPlaceholderCerts(ourCert)
@@ -452,10 +504,11 @@ class Enforcer private constructor(private val app: Context) {
         if (d.test) {
             startTest(ContextMonitor.LAB_SOCIAL, DETECTOR_TEST_MS, null)
         } else {
-            mutate { s, now ->
-                val (es, r) = engine(s).startLocal(s.engine, now, s.policy, catalog.version, EventType.RISK_TRIGGER, RiskCode.KNOWN_PROFILE)
-                s.copy(engine = es) to if (r is StartResult.Started) "Perfil reconhecido: proteção iniciada" else "Perfil reconhecido durante sessão ativa"
-            }
+            startProtection(
+                EventType.RISK_TRIGGER, RiskCode.KNOWN_PROFILE,
+                started = "Perfil reconhecido: proteção iniciada", already = "Perfil reconhecido durante sessão ativa",
+                recognizedProfile = d.profileId,
+            )
         }
         reconcile("detector")
         DetectorStats.lastTriggerToEnforceMs.set(SystemClock.elapsedRealtime() - eventElapsed)
@@ -514,6 +567,19 @@ class Enforcer private constructor(private val app: Context) {
         reconcile("lifecycle")
     }
 
+    /** Confirma o pedido dentro da janela aberta pela carência. Sessão em curso termina antes do efeito. */
+    fun confirmAgentDeactivationAsync() = worker.execute {
+        mutate { s, now ->
+            val next = s.lifecycle.confirmDeactivation(now, engine(s).protectiveRemainingMs(s.engine, now))
+            s.copy(lifecycle = next) to when {
+                next.mode == AgentMode.DEACTIVATED_BY_GRACE -> "Desativação confirmada"
+                next.confirmation?.confirmed == true -> "Desativação confirmada; vale ao fim da sessão atual"
+                else -> "Nenhuma desativação aguardando confirmação"
+            }
+        }
+        reconcile("lifecycle")
+    }
+
     fun cancelOrReactivateAgentAsync() = worker.execute {
         adminDisabledUnexpectedly = false
         mutate { s, _ ->
@@ -555,9 +621,9 @@ class Enforcer private constructor(private val app: Context) {
     fun prepareUninstallAsync() = worker.execute {
         val now = clock.now()
         var s = repo.load()
-        val promotedLc = s.lifecycle.promote(now)
+        val promotedLc = s.lifecycle.promote(now, engine(s).protectiveRemainingMs(s.engine, now) > 0)
         if (!promotedLc.isUninstallAuthorized()) {
-            publish(message = "Desinstalação não autorizada: aguarde a carência de 48 h ou concessão da pessoa de confiança")
+            publish(message = "Desinstalação não autorizada: aguarde a carência de 48 h e confirme, ou peça a concessão da pessoa de confiança")
             return@execute
         }
         s = s.copy(
@@ -566,7 +632,7 @@ class Enforcer private constructor(private val app: Context) {
             pendingPolicy = null,
             testTargets = emptyMap(),
             testDomains = emptyMap(),
-            lifecycle = promotedLc.copy(mode = AgentMode.DEACTIVATED_BY_GRACE),
+            lifecycle = promotedLc.copy(mode = AgentMode.DEACTIVATED_BY_GRACE, pendingDeactivation = null, confirmation = null),
         )
         repo.save(s)
         _snapshot.value = _snapshot.value.copy(applying = true, applyingStage = "limpeza ordenada para desinstalação")
@@ -628,14 +694,15 @@ class Enforcer private constructor(private val app: Context) {
     private fun syncCore(s: PersistedState) = SyncCore(s.deviceId, SyncKey.mac())
 
     /**
-     * Configura o transporte. Recusado durante sessão ou restrição ativa: desligar a propagação
+     * Configura o transporte. Durante restrição permanente só a primeira configuração é aceita ([SyncConfigRule]);
+     * durante sessão, nenhuma: desligar a propagação
      * não é forma de encerrar proteção (modelo de ameaça). A chave é importada no AndroidKeyStore.
      */
     fun configureSyncAsync(cfg: SyncConfig?, keyHex: String?) = worker.execute {
         val s = repo.load()
         val flow = engine(s).status(engine(s).tick(s.engine, clock.now()), clock.now(), s.policy)
         val msg = when {
-            flow is FlowStatus.Locked || flow.blocked.isNotEmpty() -> "Alteração da sincronização só fora de sessão ou restrição"
+            !SyncConfigRule.allowed(flow, hasConfig = syncStore.config() != null, removing = cfg == null) -> "Alteração da sincronização só fora de sessão ou restrição"
             cfg == null -> {
                 SyncClient.get(app).stop(); syncStore.saveConfig(null); SyncKey.delete(); "Sincronização removida"
             }
@@ -655,6 +722,7 @@ class Enforcer private constructor(private val app: Context) {
     private fun flushSync() {
         if (syncStore.config() == null) return
         val s = repo.load()
+        if (repo.storageFault) return // identidade provisória não é publicada
         val client = SyncClient.get(app)
         val (sync, out) = syncCore(s).outgoing(s.engine, syncStore.state(), System.currentTimeMillis())
         if (out.isEmpty()) return
@@ -817,12 +885,25 @@ class Enforcer private constructor(private val app: Context) {
 
     /** Acionamento voluntário. Não há operação inversa na interface. */
     fun startManualAsync() = worker.execute {
-        mutate { s, now ->
-            val (es, r) = engine(s).startLocal(s.engine, now, s.policy, catalog.version, EventType.VOLUNTARY, RiskCode.VOLUNTARY)
-            s.copy(engine = es) to if (r is StartResult.Started) "Proteção iniciada" else "Já existe uma sessão ativa; o prazo não muda"
-        }
+        startProtection(
+            EventType.VOLUNTARY, RiskCode.VOLUNTARY,
+            started = "Proteção iniciada", already = "Já existe uma sessão ativa; o prazo não muda",
+        )
         reconcile("manual")
         flushSync()
+    }
+
+    /** Gatilho real, manual ou do detector: inicia a sessão completa e descarta alvos de testes substituídos. */
+    private fun startProtection(type: EventType, risk: RiskCode, started: String, already: String, recognizedProfile: String? = null) = mutate { s, now ->
+        val (es, r) = engine(s).startLocal(s.engine, now, s.policy, catalog.version, type, risk)
+        val live = es.sessions.map { it.event.sessionId }.toSet()
+        val check = recognizedProfile?.let { ProfileKey.check() }
+        s.copy(
+            engine = es,
+            testTargets = s.testTargets.filterKeys { it in live },
+            testDomains = s.testDomains.filterKeys { it in live },
+            profiles = if (recognizedProfile != null && check != null) s.profiles.confirm(recognizedProfile, check) else s.profiles,
+        ) to if (r is StartResult.Started) started else already
     }
 
     /** Execução de teste: um app não essencial, fora do catálogo, por poucos minutos. */
@@ -935,6 +1016,7 @@ class Enforcer private constructor(private val app: Context) {
         PolicyStore(s.policy, s.pendingPolicy).graceRemainingMs(now)?.takeIf { it > 0 },
         s.profiles.nextGraceRemainingMs(now)?.takeIf { it > 0 },
         s.lifecycle.graceRemainingMs(now)?.takeIf { it > 0 },
+        s.lifecycle.confirmationRemainingMs(now)?.takeIf { it > 0 },
     ).minOrNull()
 
     @Suppress("LongMethod", "CyclomaticComplexMethod")
@@ -950,7 +1032,10 @@ class Enforcer private constructor(private val app: Context) {
         store.promote(now)
         val engineState = eng.tick(s.engine, now)
         val live = engineState.sessions.map { it.event.sessionId }.toSet()
-        val nextLifecycle = s.lifecycle.promote(now)
+        val nextLifecycle = s.lifecycle.promote(now, eng.protectiveRemainingMs(engineState, now) > 0)
+        if (s.lifecycle.confirmation?.confirmed == false && nextLifecycle.confirmation == null) {
+            publish(message = "Pedido de desativação caducou sem confirmação; a proteção continua")
+        }
         var nextExp = s.experimentalTest.tick(now, BuildConfig.EXPERIMENTAL_E2E_BUILD)
         val expJustExpired = wasExpRunning && nextExp.state != ExperimentalState.RUNNING
         s = s.copy(
@@ -963,7 +1048,7 @@ class Enforcer private constructor(private val app: Context) {
             lifecycle = nextLifecycle,
             experimentalTest = nextExp,
         )
-        if (!repo.storageFault) repo.save(s)
+        repo.save(s)
         profiles = s.profiles
         updateDetectorNeed(s)
         experimentalCache = s.experimentalTest
@@ -1053,7 +1138,7 @@ class Enforcer private constructor(private val app: Context) {
                 root = true, applying = true, applyingStage = "aplicando suspensão",
             )
             ledger = ledger.beginSuspend(plan.toSuspend).beginRestore(plan.toRestore + plan.stale)
-            if (!repo.storageFault) repo.save(s.copy(ledger = ledger))
+            repo.save(s.copy(ledger = ledger))
             runCatching { root.suspend(plan.toSuspend) }.onFailure { Log.w(TAG, "suspend failed") }
             runCatching { root.unsuspend(plan.toRestore) }.onFailure { Log.w(TAG, "unsuspend failed") }
             val after = observeOrNull(plan.toSuspend + plan.toRestore + plan.stale)?.suspended ?: emptyMap()
@@ -1086,7 +1171,7 @@ class Enforcer private constructor(private val app: Context) {
             }
         }
         s = s.copy(ledger = ledger)
-        if (!repo.storageFault) repo.save(s)
+        repo.save(s)
         timing.mark("suspend")
 
         // B2: placeholder para alvos verificados que não estão instalados de verdade em nenhum perfil.
@@ -1101,7 +1186,7 @@ class Enforcer private constructor(private val app: Context) {
         }
         if (phPlan.toInstall.isNotEmpty() || toRemove.isNotEmpty()) {
             s = s.copy(placeholders = phPlan.ledgerWithIntent)
-            if (!repo.storageFault) repo.save(s)
+            repo.save(s)
             timing.flag("ph_install_count", phPlan.toInstall.size)
             phPlan.toInstall.forEachIndexed { idx, pkg ->
                 _snapshot.value = baseSnapshot(s, flow, testPkg, now).copy(
@@ -1145,15 +1230,15 @@ class Enforcer private constructor(private val app: Context) {
                 phFailed = phPlan.toInstall - nowPh
             }
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
-            if (!repo.storageFault) repo.save(s)
+            repo.save(s)
             timing.mark("ph_verify_ledger")
         } else if (s.placeholders != PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh)) {
             s = s.copy(placeholders = PlaceholderPlanner.resolve(s.placeholders, phFinal, wantedPh))
-            if (!repo.storageFault) repo.save(s)
+            repo.save(s)
         }
 
         timing.mark("placeholder")
-        if (!repo.storageFault) persistToVault(s, ourCert)
+        persistToVault(s, ourCert)
         _snapshot.value = _snapshot.value.copy(applying = true, applyingStage = "regras web")
         val web = reconcileWeb(flow, s, deactivated)
         timing.mark("web")
@@ -1313,7 +1398,7 @@ class Enforcer private constructor(private val app: Context) {
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
         Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), experimentalRemaining(s, now), detectorNeeded())
         WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured, detectorNeeded(), rootMissing = snap.root == false)
-        if (configured) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
+        if (configured && !repo.storageFault) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
     }
 
     /**
@@ -1354,12 +1439,17 @@ class Enforcer private constructor(private val app: Context) {
         pendingGraceRemainingMs = PolicyStore(s.policy, s.pendingPolicy).graceRemainingMs(now),
         lastReconcileWallMs = now.wallMs,
         profiles = s.profiles.profiles,
+        profileRecognition = s.profiles.recognition(if (s.profiles.profiles.isEmpty()) null else ProfileKey.check()),
+        testProfileRecognized = s.profiles.profiles.any { it.test } &&
+            runCatching { s.profiles.match(ContextMonitor.LAB_PROFILE, ProfileKey)?.test == true }.getOrDefault(false),
         profileRemovals = s.profiles.pendingRemovals.associate { it.profileId to it.effectiveAtWallMs },
         profileGraceRemainingMs = s.profiles.pendingRemovals.associate { it.profileId to Countdown.remaining(it.anchor, now) },
         detectorEnabled = detectorEnabled(),
         detectorOnDemand = DetectorGuard.active(app),
         agentMode = s.lifecycle.mode,
         deactivationGraceRemainingMs = s.lifecycle.graceRemainingMs(now),
+        deactivationConfirmRemainingMs = s.lifecycle.confirmationRemainingMs(now),
+        deactivationConfirmed = s.lifecycle.confirmation?.confirmed == true,
         storageRecovered = repo.storageRecovered,
         storageFault = repo.storageFault,
         backupIntact = repo.backupIntact(),

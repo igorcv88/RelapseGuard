@@ -23,12 +23,13 @@ class StateCodecTest {
             placeholders = setOf("com.example.ph"),
             testDomains = mapOf("s1" to "example.org"),
             profiles = ProfileRegistry(
-                listOf(KnownProfile("p1", "ab".repeat(32), "a… (5)", 7, test = false)),
+                listOf(KnownProfile("p1", "ab".repeat(32), "a… (5)", 7, test = false, keyCheck = "ef".repeat(32))),
                 listOf(PendingRemoval("p1", Anchor("b", 1, 2, null, null, null), 9)),
             ),
             lifecycle = AgentLifecycle(
                 mode = AgentMode.ACTIVE,
                 pendingDeactivation = PendingDeactivation(Anchor("boot-1", 5_000, 48 * PolicyLimits.HOUR_MS, now.trustedWallMs, 48 * PolicyLimits.HOUR_MS, "boot-1"), now.wallMs + 48 * PolicyLimits.HOUR_MS),
+                confirmation = DeactivationConfirmation(Anchor("boot-1", 5_000, 9, null, null, null), confirmed = true),
             ),
             experimentalTest = ExperimentalDetectorTest(
                 state = ExperimentalState.ARMED,
@@ -59,6 +60,14 @@ class StateCodecTest {
         assertEquals("device-legacy", decoded.deviceId)
         assertEquals(true, decoded.policy.detectorDesiredEnabled)
         assertEquals(AgentMode.ACTIVE, decoded.lifecycle.mode)
+        assertEquals(null, decoded.lifecycle.confirmation)
         assertEquals(ExperimentalState.DISARMED, decoded.experimentalTest.state)
+    }
+
+    @Test fun profileWithoutKeyCheckDecodesAsUnproven() {
+        val s = PersistedState("device-aaaa", profiles = ProfileRegistry(listOf(KnownProfile("p1", "ab", "a… (5)", 7))))
+        val raw = StateCodec.encode(s).replace(",\"key_check\":null", "").replace("\"key_check\":null,", "")
+        assertEquals(false, "key_check" in raw)
+        assertEquals(s, StateCodec.decode(raw))
     }
 }

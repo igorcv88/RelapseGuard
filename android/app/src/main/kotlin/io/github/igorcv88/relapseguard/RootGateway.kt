@@ -296,6 +296,16 @@ class RootGateway(private val ownPackage: String, private val ownApkPath: String
         return out.lineSequence().any { it.trim() == "@@ok" }
     }
 
+    /** A10: guarda à parte um cofre que não pôde ser aberto, antes de qualquer nova gravação. */
+    fun setAsideVault(): Boolean {
+        val out = run(
+            "ok=1; for f in vault.json vault.bak.json; do if [ -s $VAULT_DIR/\$f ]; then " +
+                "cp $VAULT_DIR/\$f $VAULT_DIR/\$f.unreadable && chmod 600 $VAULT_DIR/\$f.unreadable || ok=0; fi; done; " +
+                "[ \$ok = 1 ] && echo '@@ok'",
+        )
+        return out.lineSequence().any { it.trim() == "@@ok" }
+    }
+
     /** A10: lê cofre principal, backup e contador mínimo anti-rollback. */
     fun readVault(): RawVault {
         val out = run(

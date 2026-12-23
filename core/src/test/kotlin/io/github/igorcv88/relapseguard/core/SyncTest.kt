@@ -115,4 +115,24 @@ class SyncTest {
         assertEquals(s, SyncCodec.decode(SyncCodec.encode(s)))
         assertNull(core.requestRecovery(SyncState(), "format_disk", "req-abcdef02", nowMs))
     }
+
+    @Test fun firstConfigurationAllowedUnderPermanentBlockOnly() {
+        val permanent = FlowStatus.Ready(setOf(Category.DATING))
+        assertTrue(SyncConfigRule.allowed(permanent, hasConfig = false, removing = false))
+        assertEquals(false, SyncConfigRule.allowed(permanent, hasConfig = true, removing = false))
+        assertEquals(false, SyncConfigRule.allowed(permanent, hasConfig = true, removing = true))
+        assertEquals(false, SyncConfigRule.allowed(permanent, hasConfig = false, removing = true))
+        assertEquals(false, SyncConfigRule.allowed(FlowStatus.Locked(emptySet(), 1), hasConfig = false, removing = false))
+        assertTrue(SyncConfigRule.allowed(FlowStatus.Ready(emptySet()), hasConfig = true, removing = true))
+    }
+
+    @Test fun firstCustodianUnderRestrictionWaits48h() {
+        val restricted = Policy(version = 2, datingAlwaysBlocked = true)
+        val st = core.open(SyncState(), doc.getString("state"), nowMs).second as Inbound.State
+        val s1 = core.applyState(EngineState(), SyncState(), st, eng, now, restricted).second
+        assertNull(s1.custodian)
+        assertEquals(PolicyLimits.REDUCTION_GRACE_MS, core.candidateRemainingMs(s1, now))
+        val later = Now(nowMs, 1_000_000 + PolicyLimits.REDUCTION_GRACE_MS, "boot-1")
+        assertEquals(st.custodian, core.applyState(EngineState(), s1, st, eng, later, restricted).second.custodian)
+    }
 }

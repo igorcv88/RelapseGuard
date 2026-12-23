@@ -1,4 +1,4 @@
-# Roteiro de validação física · Android (C02–C07 + B13, protocolo 7)
+# Roteiro de validação física · Android (protocolo 15)
 
 Execução automática, sem ADB e sem reboot, com cerca de 12 min no `regress` (modos curtos: 1–6 min). Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
@@ -18,9 +18,20 @@ su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh"
 
 Mantenha a tela desbloqueada. Não é preciso tocar em nada. Para retomar após interrupção, rode o mesmo comando.
 
+## Rodada atual (protocolo 15, aprovada em 23/12)
+
+| Modo | Duração | Preparo | Valida |
+|---|---|---|---|
+| `regress` | ~12 min | tela desbloqueada | B07, C02, C03, C04-SEARCH, B1-06 |
+| `b14pm` | ~30 s | nenhum | bloqueio nativo de desinstalação, na fixture, e proteção do próprio app |
+| `b14a10close` | ~45 s | reiniciar, esperar o root, aguardar 1 min sem abrir o app | serviço após reinício, persistência, restauração do cofre com perfis reconhecidos |
+| `a11ygate` | ~1 min | tela desbloqueada, sem tocar | acessibilidade sob demanda, na fixture |
+
+Harness e APK devem vir do mesmo artefato (`build_match=yes`). Depois de atualizar o app a partir de uma versão anterior a 23/12, digite cada perfil de novo em "Cadastrar perfil". Copie o relatório com outro nome antes de rodar o próximo modo. Não repita modos aprovados sem mudança no código correspondente.
+
 Outros modos:
 
-- `b07cap`, `phcost`, `searchopen`, `search`: modos curtos da rodada atual (abaixo).
+- `b07cap`, `phcost`, `searchopen`, `search`: modos curtos de rodadas anteriores (abaixo).
 - `run`: matriz completa B1/B2 da rodada anterior.
 - `detector`: só a etapa do detector.
 - `observe`: detector no Instagram real, com 3 interações (abaixo).
@@ -31,7 +42,7 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Rodada atual (protocolo 7): pendências funcionais M1 (`m1pend`: B04 usuário 150 + B09 commit de sessão)
+## Rodada anterior (protocolo 7, aprovada): pendências funcionais M1 (`m1pend`: B04 usuário 150 + B09 commit de sessão)
 
 1. Antes de executar, **abra e desbloqueie a Pasta Segura** (usuário 150) uma vez para deixá-la em execução (`user_150: running`).
 2. No Termux, execute (~4 min, sem toque, sem sessão real):

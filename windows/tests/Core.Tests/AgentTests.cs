@@ -147,4 +147,47 @@ public class AgentTests
         Assert.Equal("perfil.teste", Profiles.Normalize(" @Perfil.Teste "));
         Assert.Null(Profiles.Normalize("nome com espaço"));
     }
+
+    [Theory]
+    [InlineData("risk_trigger", "known_profile")]
+    [InlineData("voluntary", "voluntary")]
+    public void RealTriggerAlwaysStartsFullSession(string type, string risk)
+    {
+        var s = NewState();
+        var e = Eng();
+        Assert.True(e.StartTest(s, clock, "example.net", 2));
+        Assert.True(e.StartLocal(s, clock, type, risk));
+        Assert.Single(s.Sessions);
+        Assert.Empty(e.TestDomains(s, clock));
+        Assert.Equal(6 * Limits.Hour, e.Remaining(s, clock));
+        Assert.Contains("instagram", e.Blocked(s, clock));
+        Assert.False(e.StartTest(s, clock, "example.net", 2));
+    }
+
+    [Fact]
+    public void FirstSyncConfigurationAllowedUnderPermanentBlockOnly()
+    {
+        var s = NewState();
+        var e = Eng();
+        Assert.True(e.SyncConfigAllowed(s, clock, true, true));
+        s.Policy.DatingAlwaysBlocked = true;
+        Assert.True(e.SyncConfigAllowed(s, clock, false, false));
+        Assert.False(e.SyncConfigAllowed(s, clock, true, false));
+        Assert.False(e.SyncConfigAllowed(s, clock, true, true));
+        e.StartLocal(s, clock, "voluntary", "voluntary");
+        Assert.False(e.SyncConfigAllowed(s, clock, false, false));
+    }
+
+    [Fact]
+    public void FirstCustodianUnderRestrictionWaits48h()
+    {
+        var s = NewState();
+        s.Policy.DatingAlwaysBlocked = true;
+        var core = Core();
+        var st = (Inbound.State)core.Open(s, P("state"), Now);
+        core.ApplyState(s, st, Eng(), clock);
+        Assert.Null(s.Sync.Custodian);
+        core.ApplyState(s, st, Eng(), clock with { ElapsedMs = clock.ElapsedMs + Limits.GraceMs });
+        Assert.Equal(st.Custodian, s.Sync.Custodian);
+    }
 }

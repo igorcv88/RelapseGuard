@@ -368,6 +368,8 @@ class ContextMonitor : AccessibilityService() {
         private const val MAX_NODES = 600
         private const val MAX_EVENT_TEXT = 64
         private const val HEADER_BAND_DIVISOR = 6
+        /** Perfil sintético usado pelo harness. */
+        const val LAB_PROFILE = "rg_lab_profile"
         const val LAB_SOCIAL = "io.github.igorcv88.relapseguard.lab.social"
 
         private val INITIAL_SCANS_MS = longArrayOf(200L, 1_000L)
