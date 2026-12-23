@@ -16,7 +16,10 @@
 - Sem regressão em `B07` (controles, matriz e latência de ~5,0 s até o placeholder), `C02`, `C03`, `C04-SEARCH`, `B1-06-u0` e `B14-PM`. `profile_recognition=VERIFIED` no uso normal.
 - `B1-06-u150` **SKIP**: usuário 150 não estava em execução e a fixture não foi instalada nele.
 
-**Não validado:** as garantias novas desta entrada no aparelho (exceto o reconhecimento de perfil em uso normal) e tudo no Windows real. Teste: `b14a10close` (protocolo 15), que passa a exigir reconhecimento de perfil após a restauração. Harness e APK devem ser do mesmo artefato.
+- `b14a10close` **3/3 PASS** (após reinício manual): `B13-BOOT-SERVICE` (serviço em primeiro plano, `root=true`, sem abrir o app), `B14-REBOOT-PERSIST` e `A10-VAULT-COLD-RESTORE` (`epoch 1->2`, `test_recognized=yes`, `recognition=VERIFIED`, `fault=false`).
+- `a11ygate` **3/3 PASS**: `B13-A11Y-OPEN` 50 ms, `B13-A11Y-HEAL` 600 ms (`heals 0->1`), `B13-A11Y-CLOSE` 1 180 ms (demais serviços preservados).
+
+**Não validado no aparelho:** gatilho real, confirmação de desativação, custódia e estado ilegível (só testes automatizados); root ausente por um período após o boot (`missing_since=0` nesta rodada); acessibilidade sob demanda no Instagram real (usada a fixture social); reinstalação completa, em que a chave do aparelho se perde. Nada validado no Windows real.
 
 ## Android C03/B13 — 23/12/2026 · acessibilidade sob demanda e religação do detector
 
