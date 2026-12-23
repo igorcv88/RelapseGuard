@@ -112,11 +112,14 @@ public sealed class AgentEngine(Func<string> newId)
 
     public long Remaining(AgentState s, Clock c) => s.Sessions.Select(x => x.Anchor.Remaining(c)).DefaultIfEmpty(0).Max();
 
-    /// <summary>Gatilho local. Durante sessão ativa nada é reiniciado ou prolongado.</summary>
+    private static bool IsTest(SessionDto x) => x.RiskCode == "synthetic_test";
+
+    /// <summary>Gatilho local. Durante sessão protetora nada é reiniciado ou prolongado; sessão de teste cede lugar.</summary>
     public bool StartLocal(AgentState s, Clock c, string eventType, string risk)
     {
         Tick(s, c);
-        if (s.Sessions.Count > 0) return false;
+        s.Sessions.RemoveAll(IsTest);
+        if (s.Sessions.Any(x => x.Applied.Any())) return false;
         var ev = new SessionEvent(newId(), newId(), s.DeviceId, eventType, risk, s.Policy.Version, 1,
             new HashSet<string> { "instagram", "dating" }, c.WallMs - c.WallMs % 1000, c.WallMs - c.WallMs % 1000 + s.Policy.SessionMs);
         s.Sessions.Add(new SessionDto
@@ -163,7 +166,7 @@ public sealed class AgentEngine(Func<string> newId)
         var left = r.ExpiresAtMs - c.WallMs;
         if (left <= 0) { s.Seen[r.EventId] = keep; return "expired"; }
         s.Seen[r.EventId] = keep;
-        if (s.Sessions.Any(x => x.Origin == r.Origin)) return "same_origin";
+        if (s.Sessions.Any(x => x.Origin == r.Origin && !IsTest(x))) return "same_origin";
         r.Local = r.Origin == s.DeviceId;
         r.Applied = r.Scope.Intersect(["instagram", "dating"]).ToArray();
         r.Anchor = Anchor.Start(c, Math.Min(left, dur));
@@ -182,6 +185,10 @@ public sealed class AgentEngine(Func<string> newId)
         s.PendingAnchor = Anchor.Start(c, Limits.GraceMs);
         return "scheduled";
     }
+
+    /// <summary>Mesma regra do SyncConfigRule Kotlin: com bloqueio permanente, só a primeira configuração; em sessão, nunca.</summary>
+    public bool SyncConfigAllowed(AgentState s, Clock c, bool hasConfig, bool removing) =>
+        s.Sessions.Count == 0 && (Blocked(s, c).Count == 0 || (!hasConfig && !removing));
 
     /// <summary>A07: efeito local de uma concessão já verificada.</summary>
     public void ApplyRecovery(AgentState s, string action)

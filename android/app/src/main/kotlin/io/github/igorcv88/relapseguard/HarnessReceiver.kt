@@ -3,6 +3,7 @@ package io.github.igorcv88.relapseguard
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 
 /**
  * Gatilhos do harness físico, alcançáveis apenas por root (`am broadcast -n`), pois o receptor
@@ -33,6 +34,11 @@ class HarnessReceiver : BroadcastReceiver() {
                 enforcer.clearTestProfilesAsync()
                 enforcer.reconcileAsync("harness-profile") { pending.finish() }
             }
+            ACTION_HOLD_DETECTOR -> {
+                val minutes = intent.getIntExtra("minutes", 0).coerceIn(0, MAX_HOLD_MINUTES)
+                DetectorStats.holdUntilElapsed = SystemClock.elapsedRealtime() + minutes * 60_000L
+                enforcer.reconcileAsync("harness-hold") { pending.finish() }
+            }
             else -> pending.finish()
         }
     }
@@ -42,6 +48,9 @@ class HarnessReceiver : BroadcastReceiver() {
         const val ACTION_RECONCILE = "io.github.igorcv88.relapseguard.harness.RECONCILE"
         const val ACTION_ADD_TEST_PROFILE = "io.github.igorcv88.relapseguard.harness.ADD_TEST_PROFILE"
         const val ACTION_CLEAR_TEST_PROFILES = "io.github.igorcv88.relapseguard.harness.CLEAR_TEST_PROFILES"
+        /** Mantém o detector ligado fora dos apps monitorados por até 15 min; 0 encerra. */
+        const val ACTION_HOLD_DETECTOR = "io.github.igorcv88.relapseguard.harness.HOLD_DETECTOR"
+        private const val MAX_HOLD_MINUTES = 15
         val ALLOWED_MINUTES = setOf(2, 5, 15)
     }
 }

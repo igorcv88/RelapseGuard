@@ -11,12 +11,12 @@ Planejamento e status por tarefa: [docs/BACKLOG.md](docs/BACKLOG.md), a referên
 | Componente | Estado |
 |---|---|
 | `core/`: sessão, política com carência, protocolo v1, catálogo, ledger, cobertura, placeholder, regras web, detector (perfis e motor de risco) | Implementado; testes JVM |
-| `catalog/services.json` | 19/20 pacotes e 21 domínios verificados em fontes oficiais; restantes `candidate` (nunca aplicados) |
-| `android/app`: gatilho manual, enforcer root, watchdog por eventos, placeholders, abandono de download, regras web, modo de teste | Suspensão, watchdog, placeholder, recusa de instalação, expiração e web sintética aprovados fisicamente; pendências no backlog |
-| Detector Accessibility + perfis conhecidos (C02–C04) | Aprovado fisicamente com fixture sintética (cabeçalho, busca, negativo, privacidade); Instagram real (`observe`) e C05 pendentes |
+| `catalog/services.json` | 23 serviços (Instagram + 22 de relacionamento), 24 pacotes e 27 domínios `official`; 2 domínios `candidate` (nunca aplicados) |
+| `android/app`: gatilho manual, enforcer root, watchdog por eventos, placeholders, abandono de download, regras web, modo de teste | Aprovado fisicamente nos escopos registrados (suspensão, instalação, web parcial, Pasta Segura, retorno após reinício, restauração do cofre); pendências no backlog |
+| Detector Accessibility + perfis conhecidos (C02–C06) | Aprovado fisicamente no Instagram real `454.0.0.0.55`, inclusive o acionamento em modo experimental de 2 min. Acessibilidade sob demanda aprovada na fixture; no Instagram real, pendente. Ponto pré-envio (C05) parcial |
 | `coordinator/`: protocolo v1, envelope autenticado, coordenador SQLite, portal da pessoa de confiança (passkey), ponte MQTT, adaptador AdGuard Home, add-on HAOS | Implementado e testado em CI; sem validação no HA real |
 | Sincronização Android (MQTT/TLS) e autoridade de recuperação (A07) verificada no aparelho | Implementado; validação física pendente |
-| `windows/`: serviço `rg-agent.exe`, `hosts` + política do Chrome, extensão MV3, Native Messaging, harness PowerShell | Implementado; testes .NET com os mesmos casos; validação física pendente |
+| `windows/`: serviço `rg-agent.exe`, `hosts` + política do Chrome, extensão MV3, Native Messaging, harness PowerShell | Aplicação local e extensão aprovadas fisicamente em 17/12; mudanças de 23/12 e sincronização só com testes automatizados |
 | IA contextual | Fase posterior; não bloqueia o MVP determinístico |
 
 ## Estrutura

@@ -151,8 +151,13 @@ class Registry:
                          ev.started_at_ms, ev.expires_at_ms, now))
         return Outcome("accepted", "", ev.event_id, changed=True)
 
+    _HEALTH_KEYS = frozenset({
+        "agent_mode", "root", "admin", "a11y", "storage",
+        "install_epoch", "boot_seq", "uninstall_stage", "lifecycle", "pm_block",
+    })
+
     def accept_ack(self, e: envelope.Envelope) -> str:
-        """Confirmação de estado com cobertura por capacidade (D08). Sem dados pessoais."""
+        """Confirmação de estado com cobertura por capacidade e telemetria sanitizada opcional (D08/B14/A10)."""
         try:
             b = json.loads(e.body)
             seq = b["state_seq"]
@@ -160,6 +165,15 @@ class Registry:
             if not isinstance(seq, int) or isinstance(seq, bool) or not isinstance(cov, dict):
                 raise ValueError
             cov = {str(k)[:16]: str(v)[:16] for k, v in list(cov.items())[:8]}
+            raw_health = b.get("health")
+            if raw_health is not None:
+                if not isinstance(raw_health, dict):
+                    raise ValueError
+                cov["_health"] = {
+                    k: (v if isinstance(v, int) and not isinstance(v, bool) else str(v)[:32])
+                    for k, v in raw_health.items()
+                    if k in self._HEALTH_KEYS
+                }
         except (ValueError, KeyError, TypeError):
             return "rejected"
         self.db.execute("UPDATE devices SET last_ack_state_seq=?, coverage=? WHERE device_id=?",

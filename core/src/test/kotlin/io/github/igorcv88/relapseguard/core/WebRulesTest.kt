@@ -27,6 +27,17 @@ class WebRulesTest {
             assertFailsWith<IllegalArgumentException> { WebRules.rules(setOf(d)) }
         }
     }
+
+    @Test fun browserQuicFallbackRestrictsOnlyAppUidsInOrder() {
+        val r = WebRules.browserQuicFallbackRules(setOf(0, 1000, 10250, 10120))
+        assertEquals(
+            listOf(
+                "-p udp --dport 443 -m owner --uid-owner 10120 -j REJECT",
+                "-p udp --dport 443 -m owner --uid-owner 10250 -j REJECT",
+            ),
+            r,
+        )
+    }
 }
 
 class PlaceholderIdentityTest {

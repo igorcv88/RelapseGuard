@@ -1,4 +1,4 @@
-# Roteiro de validação física · Android (C02–C07 + B13, protocolo 7)
+# Roteiro de validação física · Android (protocolo 15)
 
 Execução automática, sem ADB e sem reboot, com cerca de 12 min no `regress` (modos curtos: 1–6 min). Não toca apps reais e não usa sessão real. A matriz completa aprovada na rodada anterior não é repetida.
 
@@ -18,9 +18,20 @@ su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh"
 
 Mantenha a tela desbloqueada. Não é preciso tocar em nada. Para retomar após interrupção, rode o mesmo comando.
 
+## Rodada atual (protocolo 15, aprovada em 23/12)
+
+| Modo | Duração | Preparo | Valida |
+|---|---|---|---|
+| `regress` | ~12 min | tela desbloqueada | B07, C02, C03, C04-SEARCH, B1-06 |
+| `b14pm` | ~30 s | nenhum | bloqueio nativo de desinstalação, na fixture, e proteção do próprio app |
+| `b14a10close` | ~45 s | reiniciar, esperar o root, aguardar 1 min sem abrir o app | serviço após reinício, persistência, restauração do cofre com perfis reconhecidos |
+| `a11ygate` | ~1 min | tela desbloqueada, sem tocar | acessibilidade sob demanda, na fixture |
+
+Harness e APK devem vir do mesmo artefato (`build_match=yes`). Depois de atualizar o app a partir de uma versão anterior a 23/12, digite cada perfil de novo em "Cadastrar perfil". Copie o relatório com outro nome antes de rodar o próximo modo. Não repita modos aprovados sem mudança no código correspondente.
+
 Outros modos:
 
-- `b07cap`, `phcost`, `searchopen`, `search`: modos curtos da rodada atual (abaixo).
+- `b07cap`, `phcost`, `searchopen`, `search`: modos curtos de rodadas anteriores (abaixo).
 - `run`: matriz completa B1/B2 da rodada anterior.
 - `detector`: só a etapa do detector.
 - `observe`: detector no Instagram real, com 3 interações (abaixo).
@@ -31,7 +42,19 @@ Outros modos:
 
 Somente `/sdcard/Download/RelapseGuard_Physical_Validation.json`. Ele não contém nomes, contas, mensagens ou logs.
 
-## Rodada atual (protocolo 7): diagnóstico agrupado `igdiag` (B13 + Instagram real)
+## Rodada anterior (protocolo 7, aprovada): pendências funcionais M1 (`m1pend`: B04 usuário 150 + B09 commit de sessão)
+
+1. Antes de executar, **abra e desbloqueie a Pasta Segura** (usuário 150) uma vez para deixá-la em execução (`user_150: running`).
+2. No Termux, execute (~4 min, sem toque, sem sessão real):
+   ```sh
+   su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh m1pend"
+   ```
+   Valida:
+   - `B1-06-u0` / `B1-06-u150` / `B1-06-restore` (B04): suspensão, reversão por evento/reconciliação e restauração no usuário 0 e no usuário 150.
+   - `B09-SESSION-COMMIT` / `B09-SESSION-RESTORE` (B09): commit de sessão `PackageInstaller` **sem `--pkg`** (usando `lab-highver.apk`) recusado pelo placeholder, com placeholder intacto e removido após expiração.
+3. Envie `/sdcard/Download/RelapseGuard_Physical_Validation.json`.
+
+## Rodada anterior (protocolo 7, aprovada): diagnóstico agrupado `igdiag` (B13 + Instagram real)
 
 Executa em uma única rodada, fora de sessão real e sem disparar restrições reais no Instagram:
 1. **Automatizado (sem toque, ~3 min):** `B13-A11Y-DROP` (queda de acessibilidade detectada no `status.json`), `B13-KILL` (`kill -9` durante teste sintético de 2 min na fixture `lab.target`, preservando suspensão e recuperando o processo) e `B13-ESSENTIAL` (serviços essenciais preservados).
@@ -118,13 +141,37 @@ Como funciona:
 
 O resultado é sempre `INCONCLUSIVE` (observação), e o placeholder é removido ao fim.
 
+## Modo curto `localclose` (protocolo 9, ~3–4 min)
+
+Fecha exclusivamente as pendências locais restantes do Android sem repetir `B09-SPLIT`, `b07cap`, `phcost` nem testes do Instagram já aprovados:
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh localclose"
+```
+
+Casos executados:
+- `B04-U150-INSTALL`: testa projeção/instalação e suspensão na Pasta Segura (destrave a Pasta Segura antes de executar).
+- `B11-WEB-QUIC` + `B11-WEB-QUIC-RESTORE`: valida regras `rg_web` (IPv4/IPv6 + fallback seletivo UDP 443 por UID) e remoção seletiva de `example.org` preservando o bloqueio permanente `DATING` quando ativo.
+- `A03-CLOCK-BOOTID`: confirma `boot_id_source=kernel_boot_id`, `exact_alarm=true`, `battery_exempt=true`, `storage_fault=false` e `agent_mode=ACTIVE`.
+- `B13-STORAGE-BAK`: confirma integridade do backup de estado e preservação de serviços essenciais.
+
+## Modo consolidado `m1m2close` (protocolo 8)
+
+Valida em uma única execução curta os itens novos sem repetir matrizes já aprovadas (`b07cap`/`phcost`):
+
+```sh
+su -c "sh /sdcard/Download/RelapseGuard-lab/rg-harness.sh m1m2close"
+```
+
+Casos executados:
+- `B09-SPLIT-COMMIT`: sessão multi-APK (`lab-target.apk` + `lab-target-split.apk`) recusada pelo placeholder antes do commit, seguida de remoção na expiração (`B09-SPLIT-RESTORE`).
+- `B04-U150-INSTALL`: se o usuário 150 (Pasta Segura) estiver em execução, testa projeção/instalação e suspensão da fixture no usuário 150 e registra o comportamento real do container Knox.
+- `B11-WEB-QUIC`: verifica regras `rg_web` (IPv4/IPv6), fallback seletivo de UDP 443 restrito aos UIDs de navegadores instalados, recusa de `example.org`, preservação de `example.com` e limpeza completa na restauração.
+- `B13-STORAGE-BAK`: verifica integridade da cópia de segurança do estado e preservação de serviços essenciais.
+
 ## Limites conhecidos
 
-- **Web (B3):**
-  - bloqueio por nome no SNI TLS e no DNS em texto claro, sem decifrar tráfego e sem bloquear IPs compartilhados;
-  - QUIC (UDP 443) e ECH escondem o SNI;
-  - por isso a cobertura WEB é no máximo `DEGRADED`;
-  - DNS cifrado (Private DNS/DoH) não é visto, mas o SNI continua visível.
-- **Domínios curtos:** a regra de subdomínio casa a substring `.dominio` no SNI. Um host que contenha essa sequência seguida de outros caracteres também é recusado.
-- **Detector:** depende do que a Accessibility expõe na versão instalada do Instagram. Não intercepta antes do envio (C05 pendente). Desativar o serviço de acessibilidade desliga o detector; o estado aparece na UI e no `status.json`.
-- **Download:** sessões do PackageInstaller que declaram um pacote bloqueado são abandonadas assim que aparecem. Bytes baixados antes da criação da sessão, e instaladores que não declaram o pacote, não são cobertos. Por isso `DOWNLOAD` fica no máximo `DEGRADED`. O modo `play` mostra se a Play Store declara o pacote.
+- **Web (B11):** filtragem seletiva por domínio na camada monitorada (sem interceptação TLS nem bloqueio amplo de IPs compartilhados); a cobertura WEB é declarada como parcial (`DEGRADED`).
+- **Domínios curtos:** a regra de subdomínio casa a substring `.dominio` no SNI.
+- **Detector (C03–C05):** depende dos metadados estruturais expostos pela acessibilidade na versão instalada do Instagram. Diferencia reconhecimento antecipado do compositor (`ContextKind.COMPOSE`), acionamento da proteção e intervenção atômica anterior ao envio (esta última não é garantida sem mecanismo de interceptação no app alvo). Indisponibilidade do serviço de acessibilidade aparece na UI e no `status.json`.
+- **Download (B10):** sessões do PackageInstaller que declaram um pacote bloqueado são abandonadas assim que aparecem; transferência anterior à abertura da sessão ou sem declaração do pacote mantém `DOWNLOAD` como parcial (`DEGRADED`).

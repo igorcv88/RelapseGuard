@@ -19,7 +19,8 @@ reinstalação do sistema e adulteração offline de disco.
 | Desinstalar pela interface normal | Suspensões e placeholders persistem (pertencem ao root); app ausente = sem liberação | Desinstalação exige concessão do custodiante; senha de administrador sozinha não basta |
 | Mudar configurações | Reconciliação por eventos reaplica | Serviço reaplica hosts/políticas; alteração é contada como `tamper` |
 | Matar processo/serviço | Watchdog + alarme exato; estado em armazenamento por dispositivo | Ações de recuperação do serviço; ACL do serviço nega parada a administradores |
-| Reiniciar | Estado e regras reaplicados no boot | Serviço automático; estado persistente |
+| Desligar a acessibilidade do detector | Religada na verificação seguinte (a cada 1 s) com o app monitorado aberto; encerramento forçado do RelapseGuard não é coberto | Não se aplica |
+| Reiniciar | Estado e regras reaplicados no boot; se o root só volta depois, suspensões persistem e regras web esperam por ele | Serviço automático; estado persistente |
 | Apagar o estado local | Coordenador mantém cópia (estado retido); restaurado ao reconectar | Idem |
 | Ferramentas privilegiadas comuns | Ver limite de root abaixo | Ver limite de administrador abaixo |
 
@@ -28,14 +29,10 @@ dispositivo, D08), nunca silenciosamente aceita.
 
 ## Limites declarados (residuais)
 
-- **Android:** o usuário detém root. Um shell `su` pode desfazer suspensões e regras; o desenho
-  torna o contorno trabalhoso, reverte automaticamente onde possível (reconciliação, estado no
-  coordenador) e o torna visível. Não há defesa contra root interativo determinado.
-- **Windows:** um administrador que assuma a posse de objetos do sistema (ACL do serviço, arquivo
-  hosts, registro) ou use modo de segurança consegue desativar um agente em modo usuário. Sem
-  driver de kernel, isso é residual; mitigação = detecção por ausência de heartbeat e relato.
-- **Rede:** DNS não é bloqueio universal (DoH/DoT, VPN, dados móveis).
-- **Coordenador:** está sob controle do usuário; por isso nunca é autoridade de liberação (abaixo).
+- **Android:** o proprietário mantém controle administrativo privilegiado do aparelho; ações privilegiadas fora do modelo de ameaça convencional podem alterar o estado local. O desenho prioriza fricção, reconciliação automática quando possível e visibilidade do estado.
+- **Windows:** o agente opera em espaço de usuário, sem driver de kernel; intervenções administrativas fora do escopo convencional ou ambientes de recuperação do sistema permanecem como limite residual, mitigado por detecção de ausência de heartbeat e relato.
+- **Rede:** regras locais de resolução de nomes e filtragem seletiva operam apenas sobre as camadas monitoradas localmente; protocolos ou túneis fora dessa camada mantêm a cobertura web como parcial.
+- **Coordenador:** está sob controle do proprietário; por isso nunca é autoridade de liberação (abaixo).
 
 ## Autoridade de recuperação independente (A07)
 
@@ -50,7 +47,8 @@ dispositivo, D08), nunca silenciosamente aceita.
 - O custodiante não tem acesso administrativo geral nem a dados pessoais: vê apenas pedido,
   dispositivo, ação e prazos.
 - Sem custodiante, ou se o custodiante ficar indisponível, vale o caminho com carência de 48 h
-  (inclusive para trocar de custodiante). Manutenção legítima do sistema e recuperação de
+  (inclusive para trocar de custodiante, ou para fixar o primeiro com restrição ativa). A desativação
+  do agente ainda pede confirmação em até 24 h depois da carência; sem ela, o pedido caduca. Manutenção legítima do sistema e recuperação de
   emergência continuam possíveis (procedimento local do proprietário, fora do repositório público).
 
 ## Não objetivos

@@ -15,6 +15,19 @@ object WebRules {
     /** Domínios de teste aceitos pelo harness: reservados pela IANA (RFC 2606), sem efeito em serviços reais. */
     val TEST_DOMAINS = setOf("example.org", "example.net")
 
+    /** Pacotes conhecidos de navegadores Android para fallback seletivo de QUIC (UDP 443 -> TCP 443). */
+    val KNOWN_BROWSER_PACKAGES: List<String> = listOf(
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "com.sec.android.app.sbrowser",
+        "org.mozilla.firefox",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.opera.browser",
+        "com.duckduckgo.mobile.android",
+    )
+
     fun valid(host: String) = HOST.matches(host)
 
     /** Argumentos de `iptables -A rg_web …` para o conjunto de domínios, em ordem determinística. */
@@ -27,6 +40,16 @@ object WebRules {
             "-p tcp --dport 53 -m string --hex-string '|${dnsHex(d)}|' --algo bm -j REJECT --reject-with tcp-reset",
         )
     }
+
+    /**
+     * B11: fallback seletivo de HTTP/3 (QUIC, UDP 443) restrito aos UIDs de navegadores instalados,
+     * forçando fallback padrão para HTTP/2 sobre TLS/TCP 443 onde as regras SNI seletivas atuam,
+     * sem bloquear UDP 443 de outros aplicativos (VoIP, chamadas, mensageiros).
+     */
+    fun browserQuicFallbackRules(browserUids: Set<Int>): List<String> = browserUids
+        .filter { it >= 10_000 }
+        .sorted()
+        .map { uid -> "-p udp --dport 443 -m owner --uid-owner $uid -j REJECT" }
 
     /** Nome exato no SNI: comprimento (2 bytes) seguido do host. */
     fun sniHex(d: String): String = "%04x".format(d.length) + hex(d.toByteArray(Charsets.US_ASCII))

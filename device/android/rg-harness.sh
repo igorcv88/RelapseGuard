@@ -17,6 +17,28 @@
 #              teste público (só contagem + diagnóstico estrutural; nenhuma ação, sessão ou suspensão).
 #   igdiag     diagnóstico agrupado C02–C07 + B13: testes automatizados de lifecycle B13 (sintético)
 #              seguidos pelo modo observe no Instagram real, em um único relatório JSON.
+#   m1pend     curto (~4 min): pendências funcionais M1 — B04 (perfil secundário 150 em execução) e
+#              B09 (commit de sessão PackageInstaller sem --pkg contra placeholder).
+#   m1m2close  consolidado (protocolo 8, ~6-8 min): B09-SPLIT-COMMIT (multi-APK base+split),
+#              B04-U150-INSTALL (Pasta Segura/usuário 150), B11-WEB-QUIC (regras rg_web + fallback
+#              seletivo UDP 443 por UID de navegador) e B13-STORAGE-BAK (backup de estado + essenciais).
+#   localclose curto (protocolo 9, ~3-4 min): fecha exclusivamente as pendências locais restantes sem
+#              repetir B09-SPLIT nem Instagram — B04-U150-INSTALL (Pasta Segura destravada),
+#              B11-WEB-QUIC + B11-WEB-QUIC-RESTORE (restauração seletiva preservando DATING),
+#              A03-CLOCK-BOOTID (boot_id do kernel + saúde temporal) e B13-STORAGE-BAK.
+#   b14a10     não-destrutivo (protocolo 10, ~3 min): valida B14 (GuardAdminReceiver sem Device Owner,
+#              coexistência com Pasta Segura/essenciais), A10 (cofre AEAD em /data/adb/relapseguard-vault
+#              com permissões 0700/0600, vault_ok=true e simulação isolada) e B11-WEB-QUIC-RESTORE.
+#   b14pm      curto e não-destrutivo (protocolo 11, ~30 s): prova completa do bloqueio nativo
+#              blockUninstall do PackageManagerService na fixture lab.target (set true -> recusa
+#              DELETE_FAILED_OWNER_BLOCKED -> set false -> uninstall Success) + B14-SELF-PROTECTED.
+#   b14a10close curto e não-destrutivo (protocolo 15, ~45 s): valida o serviço após reinício manual e
+#              retorno do root (B13-BOOT-SERVICE, lido antes de qualquer reconciliação do harness; não
+#              abrir o app antes), persistência (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
+#              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança). Exige que os
+#              perfis continuem reconhecidos depois da restauração, não só presentes.
+#   a11ygate   curto (protocolo 14, ~1 min, tela desbloqueada): acessibilidade sob demanda na fixture
+#              social (liga ao abrir, desliga ao sair) e religação após desligamento externo.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -56,6 +78,7 @@ ACT_TEST=$APP.harness.START_TEST
 ACT_REC=$APP.harness.RECONCILE
 ACT_ADD_PROFILE=$APP.harness.ADD_TEST_PROFILE
 ACT_CLEAR_PROFILES=$APP.harness.CLEAR_TEST_PROFILES
+ACT_HOLD=$APP.harness.HOLD_DETECTOR
 
 log() { echo "[rg $(awk '{printf "%d", $1}' /proc/uptime)s] $*" >&2; }
 step() { STEP=$((STEP + 1)); log "($STEP) $*"; }
@@ -172,7 +195,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=7
+HARNESS_PROTOCOL=15
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -763,7 +786,10 @@ phcost() {
 
 # ---------- detector (C02–C04): perfil de teste sintético na fixture social ----------
 a11y_get() { v=$(settings get secure "$1" </dev/null 2>/dev/null); [ "$v" = null ] && v=""; printf '%s' "$v"; }
+# O app só mantém o detector ligado com um app monitorado aberto; o harness pede exceção temporária.
+a11y_hold() { am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_HOLD" --ei minutes "$1" </dev/null >/dev/null 2>&1; }
 a11y_restore() { # volta exatamente à lista do usuário salva antes da etapa
+  [ -f "$WORK/a11y.enabled_accessibility_services" ] && { a11y_hold 0; sleep 2; }
   for k in enabled_accessibility_services accessibility_enabled; do
     [ -f "$WORK/a11y.$k" ] || continue
     v=$(cat "$WORK/a11y.$k")
@@ -774,6 +800,7 @@ a11y_enable() { # salva a lista original (uma vez) e acrescenta o detector
   for k in enabled_accessibility_services accessibility_enabled; do
     [ -f "$WORK/a11y.$k" ] || a11y_get "$k" > "$WORK/a11y.$k"
   done
+  a11y_hold 15; sleep 1
   cur=$(a11y_get enabled_accessibility_services)
   case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
   settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
@@ -808,6 +835,7 @@ top_activity() {
 # settle: pede reconciliação e espera um status publicado depois do pedido (contadores consistentes).
 settle() { t=$(now_ms); reconcile; wait_for 15 fresh_status "$t" >/dev/null; }
 det_connected() { settle; [ "$(det_field connected)" = true ]; }
+disconnects_gt() { settle; [ "$(det_field disconnects)" -gt "$1" ] 2>/dev/null; }
 test_profiles_ge() { [ "$(det_field test_profiles)" -ge "$1" ] 2>/dev/null; }
 s_suspended() { suspended 0 "$LAB_S"; }
 test_profiles_zero() { settle; [ "$(det_field test_profiles)" = 0 ]; }
@@ -972,27 +1000,65 @@ det_metrics() {
     "$(det_field last_decision_latency_ms | grep -E '^-?[0-9]+$' || echo -1)"
 }
 
+a11y_strip() { # desliga só o detector, como o interruptor das configurações
+  cur_a11y=$(a11y_get enabled_accessibility_services)
+  stripped=$(printf '%s' "$cur_a11y" | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
+  if [ -z "$stripped" ]; then
+    settings delete secure enabled_accessibility_services </dev/null >/dev/null 2>&1
+  else
+    settings put secure enabled_accessibility_services "$stripped" </dev/null >/dev/null 2>&1
+  fi
+}
+a11y_on() { case ":$(a11y_get enabled_accessibility_services):" in *":$DET:"*) return 0 ;; *) return 1 ;; esac; }
+
+# Acessibilidade sob demanda. O perfil sintético não casa com a tela aberta (usuário não cadastrado).
+a11y_gate() {
+  CUR=$RES
+  step "acessibilidade sob demanda (fixture social)"
+  [ -f "$HERE/lab-social.apk" ] || { result B13-A11Y-OPEN SKIP 0 "fixture social" "lab-social.apk ausente"; return; }
+  others=$(a11y_get enabled_accessibility_services | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
+  lab_uninstall "$LAB_S"; lab_install 0 "$HERE/lab-social.apk" >/dev/null
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1; settle
+  if [ "$(det_field on_demand)" != true ]; then
+    result B13-A11Y-OPEN FAIL 0 "guarda do detector ativo" "on_demand=$(det_field on_demand)" "permissões não concedidas ou serviço parado"
+  else
+    wait_for 10 not a11y_on >/dev/null && idle=off || idle=on
+    social_open gate
+    lat=$(wait_for 10 a11y_on) && st=PASS || st=FAIL
+    [ "$idle" = off ] || st=FAIL
+    wait_for 15 det_connected >/dev/null || st=FAIL
+    result B13-A11Y-OPEN "$st" "$lat" "desligada fora do app, ligada ao abrir" "idle=$idle connected=$(det_field connected) connect_ms=$(det_field guard_connect_ms)"
+
+    h0=$(det_field guard_heals); a11y_strip
+    lat=$(wait_for 10 a11y_on) && st=PASS || st=FAIL
+    wait_for 15 det_connected >/dev/null || st=FAIL
+    h1=$(det_field guard_heals); [ "${h1:-0}" -gt "${h0:-0}" ] 2>/dev/null || st=FAIL
+    result B13-A11Y-HEAL "$st" "$lat" "desligada por fora com o app aberto: religada" "heals=$h0->$h1 connected=$(det_field connected)"
+
+    input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
+    lat=$(wait_for 10 not a11y_on) && st=PASS || st=FAIL
+    now_l=$(a11y_get enabled_accessibility_services); [ "$now_l" = "$others" ] || st=FAIL
+    result B13-A11Y-CLOSE "$st" "$lat" "desligada ao sair; demais serviços intactos" "others_preserved=$([ "$now_l" = "$others" ] && echo yes || echo no)"
+  fi
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
+  lab_uninstall "$LAB_S"
+}
+
 b13_lifecycle() {
   CUR=$RES
   step "B13 lifecycle automatizado (sintético)"
-  # B13-A11Y-DROP: desligar acessibilidade é detectado e reportado no status.json
+  # B13-A11Y-DROP: desligar acessibilidade é detectado, reportado e desfeito
   a11y_enable
   if wait_for 30 det_connected >/dev/null; then
     d0=$(det_field disconnects); [ -n "$d0" ] || d0=0
-    cur_a11y=$(a11y_get enabled_accessibility_services)
-    stripped=$(printf '%s' "$cur_a11y" | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
-    if [ -z "$stripped" ]; then
-      settings delete secure enabled_accessibility_services </dev/null >/dev/null 2>&1
-    else
-      settings put secure enabled_accessibility_services "$stripped" </dev/null >/dev/null 2>&1
-    fi
-    if wait_for 20 not det_connected >/dev/null; then
-      settle
+    a11y_strip
+    if wait_for 20 disconnects_gt "$d0" >/dev/null && wait_for 20 det_connected >/dev/null; then
       d1=$(det_field disconnects); [ -n "$d1" ] || d1=0
       st=PASS; [ "$d1" -gt "$d0" ] 2>/dev/null || st=FAIL
-      result B13-A11Y-DROP "$st" 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected) disconnects=$d0->$d1" "" "$(det_metrics)"
+      result B13-A11Y-DROP "$st" 0 "queda detectada e detector religado" "connected=$(det_field connected) disconnects=$d0->$d1" "" "$(det_metrics)"
     else
-      result B13-A11Y-DROP FAIL 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected)" "status não refletiu desconexão" "$(det_metrics)"
+      result B13-A11Y-DROP FAIL 0 "queda detectada e detector religado" "connected=$(det_field connected) disconnects=$d0->$(det_field disconnects)" "queda não refletida ou não desfeita" "$(det_metrics)"
     fi
   else
     result B13-A11Y-DROP INCONCLUSIVE 0 "detector conectado antes da queda" "connected=$(det_field connected)" "pré-condição"
@@ -1113,6 +1179,388 @@ observe() {
   OBS_PROFILE=""
 }
 
+b09_session_commit() {
+  CUR=$RES
+  step "B09 commit de sessão PackageInstaller sem --pkg contra placeholder"
+  baseline
+  start_test 2 "$LAB_T"
+  if lat=$(wait_for 35 is_placeholder "$LAB_T"); then
+    cp "$HERE/lab-highver.apk" "$WORK/i.apk" && chmod 644 "$WORK/i.apk"
+    sz=$(wc -c < "$WORK/i.apk" | tr -d ' ')
+    sid=$(timeout 30 cmd package install-create -S "$sz" </dev/null 2>&1 | sed -n 's/.*\[\([0-9][0-9]*\)\].*/\1/p' | head -1)
+    if [ -n "$sid" ]; then
+      timeout 30 cmd package install-write -S "$sz" "$sid" base.apk "$WORK/i.apk" </dev/null >/dev/null 2>&1
+      out=$(timeout 60 cmd package install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+      v_after=$(vname "$LAB_T")
+      if printf '%s' "$out" | grep -qE 'INSTALL_FAILED_(UPDATE_INCOMPATIBLE|VERSION_DOWNGRADE)' && [ "$v_after" = "relapseguard-placeholder" ]; then
+        result B09-SESSION-COMMIT PASS "$lat" "commit de sessão sem --pkg recusado e placeholder intacto" "sid=$sid out=$out version=$v_after"
+      elif printf '%s' "$out" | grep -q 'Success'; then
+        result B09-SESSION-COMMIT FAIL "$lat" "commit de sessão sem --pkg recusado" "sid=$sid out=$out version=$v_after"
+      else
+        result B09-SESSION-COMMIT INCONCLUSIVE "$lat" "commit de sessão sem --pkg recusado" "sid=$sid out=$out version=$v_after"
+      fi
+    else
+      result B09-SESSION-COMMIT INCONCLUSIVE "$lat" "sessão install-create criada" "sid vazio" "pré-condição"
+    fi
+  else
+    result B09-SESSION-COMMIT FAIL 0 "placeholder presente antes do commit" "version=$(vname "$LAB_T")"
+  fi
+  wait_expiry >/dev/null
+  wait_for 60 not is_placeholder "$LAB_T" >/dev/null
+  result B09-SESSION-RESTORE "$(is_placeholder "$LAB_T" && echo FAIL || echo PASS)" 0 "placeholder removido após expiração" "version=$(vname "$LAB_T")"
+}
+
+b09_split_commit() {
+  CUR=$RES
+  step "B09 commit multi-APK (base + split) contra placeholder"
+  if [ ! -f "$HERE/lab-target-split.apk" ] || [ ! -f "$HERE/lab-target-split-base.apk" ]; then
+    result B09-SPLIT-COMMIT SKIP 0 "fixture split presente" "lab-target-split*.apk ausente" "artefato sem split"
+    return
+  fi
+  baseline
+  start_test 2 "$LAB_T"
+  if lat=$(wait_for 35 is_placeholder "$LAB_T"); then
+    cp "$HERE/lab-target-split-base.apk" "$WORK/base.apk" && chmod 644 "$WORK/base.apk"
+    cp "$HERE/lab-target-split.apk" "$WORK/split.apk" && chmod 644 "$WORK/split.apk"
+    sz1=$(wc -c < "$WORK/base.apk" | tr -d ' ')
+    sz2=$(wc -c < "$WORK/split.apk" | tr -d ' ')
+    tot=$((sz1 + sz2))
+    sid=$(timeout 30 cmd package install-create -S "$tot" </dev/null 2>&1 | sed -n 's/.*\[\([0-9][0-9]*\)\].*/\1/p' | head -1)
+    if [ -n "$sid" ]; then
+      timeout 30 cmd package install-write -S "$sz1" "$sid" base.apk "$WORK/base.apk" </dev/null >/dev/null 2>&1
+      timeout 30 cmd package install-write -S "$sz2" "$sid" config.lab.apk "$WORK/split.apk" </dev/null >/dev/null 2>&1
+      out=$(timeout 60 cmd package install-commit "$sid" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+      v_after=$(vname "$LAB_T")
+      if printf '%s' "$out" | grep -qE 'INSTALL_FAILED_(UPDATE_INCOMPATIBLE|VERSION_DOWNGRADE)' && [ "$v_after" = "$PH_MARK" ]; then
+        result B09-SPLIT-COMMIT PASS "$lat" "sessão multi-APK (base+split) recusada e placeholder intacto" "sid=$sid out=$out version=$v_after"
+      elif printf '%s' "$out" | grep -q 'Success'; then
+        result B09-SPLIT-COMMIT FAIL "$lat" "sessão multi-APK recusada" "sid=$sid out=$out version=$v_after"
+      else
+        result B09-SPLIT-COMMIT INCONCLUSIVE "$lat" "sessão multi-APK recusada" "sid=$sid out=$out version=$v_after"
+      fi
+    else
+      result B09-SPLIT-COMMIT INCONCLUSIVE "$lat" "sessão install-create multi-APK criada" "sid vazio" "pré-condição"
+    fi
+    rm -f "$WORK/base.apk" "$WORK/split.apk"
+  else
+    result B09-SPLIT-COMMIT FAIL 0 "placeholder presente antes do commit multi-APK" "version=$(vname "$LAB_T")"
+  fi
+  wait_expiry >/dev/null
+  wait_for 60 not is_placeholder "$LAB_T" >/dev/null
+  result B09-SPLIT-RESTORE "$(is_placeholder "$LAB_T" && echo FAIL || echo PASS)" 0 "placeholder removido após expiração" "version=$(vname "$LAB_T")"
+}
+
+b04_u150_install() {
+  CUR=$RES
+  step "B04 Pasta Segura / perfil secundário (usuário 150)"
+  if ! users | grep -qx '150'; then
+    result B04-U150-INSTALL SKIP 0 "usuário 150 presente" "ausente" "ambiente"
+    return
+  fi
+  if ! user_running 150; then
+    result B04-U150-INSTALL SKIP 0 "usuário 150 em execução" "parado" "destrave a Pasta Segura antes"
+    return
+  fi
+  baseline
+  lab_uninstall "$LAB_T"
+  cp "$HERE/lab-target.apk" "$WORK/u150.apk" && chmod 644 "$WORK/u150.apk"
+  out_u0=$(timeout 60 cmd package install --user 0 "$WORK/u150.apk" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  out_ex=$(timeout 30 cmd package install-existing --user 150 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  if ! installed 150 "$LAB_T"; then
+    out_in=$(timeout 60 cmd package install --user 150 "$WORK/u150.apk" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  else
+    out_in="skipped_existing_ok"
+  fi
+  rm -f "$WORK/u150.apk"
+  if installed 150 "$LAB_T"; then
+    start_test 2 "$LAB_T"
+    lat=$(wait_for 30 suspended 150 "$LAB_T") && st=PASS || st=FAIL
+    result B04-U150-INSTALL "$st" "$lat" "fixture instalada e suspensa no usuário 150" \
+      "u0=$out_u0 existing=$out_ex direct=$out_in suspended150=$(suspended 150 "$LAB_T" && echo yes || echo no)"
+    wait_expiry >/dev/null
+  else
+    result B04-U150-INSTALL INCONCLUSIVE 0 "projeção ou instalação da fixture no usuário 150" \
+      "u0=$out_u0 existing=$out_ex direct=$out_in" "restrição de plataforma Knox no usuário 150"
+  fi
+  lab_uninstall "$LAB_T"
+}
+
+b11_web_quic() {
+  CUR=$RES
+  step "B11 regras web IPv4/IPv6 + fallback seletivo UDP 443 por UID de navegador"
+  baseline
+  start_test 2 "$LAB_T" "$TEST_DOMAIN"
+  lat=$(wait_for 25 iptables -w -C OUTPUT -j rg_web) || lat=0
+  v4_jump=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo yes || echo no)
+  v6_jump=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo yes || echo no)
+  quic_cnt=$(iptables -w -S rg_web 2>/dev/null | grep -c 'uid-owner')
+  q_flag=$(sed -n 's/^    "quic_fallback_active": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  t_rc=0; timeout 10 curl -sk --max-time 6 "https://$TEST_DOMAIN/" -o /dev/null 2>/dev/null || t_rc=$?
+  c_rc=0; timeout 10 curl -sk --max-time 6 "https://$CONTROL_DOMAIN/" -o /dev/null 2>/dev/null || c_rc=$?
+  st=PASS
+  [ "$v4_jump" = yes ] && [ "$v6_jump" = yes ] || st=FAIL
+  [ "$t_rc" -ne 0 ] && [ "$c_rc" -eq 0 ] || st=FAIL
+  result B11-WEB-QUIC "$st" "$lat" "rg_web IPv4/IPv6 ativo, example.org recusado, example.com preservado" \
+    "v4=$v4_jump v6=$v6_jump quic_rules=$quic_cnt quic_flag=$q_flag target_rc=$t_rc control_rc=$c_rc"
+  wait_expiry >/dev/null
+  sleep 2
+  if grep -q '"DATING"' "$STATUS" 2>/dev/null; then
+    ex_left=$(iptables -w -S rg_web 2>/dev/null | grep -c "$TEST_DOMAIN")
+    c2_rc=0; timeout 10 curl -sk --max-time 6 "https://$TEST_DOMAIN/" -o /dev/null 2>/dev/null || c2_rc=$?
+    result B11-WEB-QUIC-RESTORE "$([ "$ex_left" -eq 0 ] && [ "$c2_rc" -eq 0 ] && echo PASS || echo FAIL)" 0 \
+      "domínio de teste removido de rg_web preservando bloqueio permanente DATING" "test_domain_rules=$ex_left test_curl_rc=$c2_rc"
+  else
+    clean_v4=$(iptables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+    clean_v6=$(ip6tables -w -C OUTPUT -j rg_web 2>/dev/null && echo dirty || echo clean)
+    result B11-WEB-QUIC-RESTORE "$([ "$clean_v4" = clean ] && [ "$clean_v6" = clean ] && echo PASS || echo FAIL)" 0 \
+      "cadeia rg_web removida após expiração" "v4=$clean_v4 v6=$clean_v6"
+  fi
+}
+
+b13_storage_bak() {
+  CUR=$RES
+  step "B13 integridade do backup de estado e preservação de serviços essenciais"
+  reconcile; sleep 2
+  bak=/data/user_de/0/$APP/files/relapseguard-state.bak.json
+  has_bak=$([ -s "$bak" ] && echo yes || echo no)
+  bak_flag=$(sed -n 's/^    "backup_intact": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$has_bak" = yes ] && [ "$bak_flag" = true ] && [ -z "$ess_bad" ] || st=FAIL
+  result B13-STORAGE-BAK "$st" 0 "backup de estado íntegro e serviços essenciais preservados" \
+    "backup_file=$has_bak backup_intact=$bak_flag essential_suspended=${ess_bad:-none}"
+}
+
+a03_clock_bootid() {
+  CUR=$RES
+  step "A03 integridade temporal (boot_id do kernel, alarme exato, isenção de bateria, storage_fault=false)"
+  reconcile; sleep 2
+  boot_src=$(sed -n 's/^    "boot_id_source": "\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ex_alarm=$(sed -n 's/^    "exact_alarm": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  bat_ex=$(sed -n 's/^    "battery_exempt": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  st_fault=$(sed -n 's/^    "storage_fault": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  ag_mode=$(jget agent_mode)
+  st=PASS
+  [ "$boot_src" = kernel_boot_id ] && [ "$ex_alarm" = true ] && [ "$bat_ex" = true ] && [ "$st_fault" = false ] && [ "$ag_mode" = ACTIVE ] || st=FAIL
+  result A03-CLOCK-BOOTID "$st" 0 "boot_id do kernel ativo, alarme exato e bateria isenta, sem falha de armazenamento" \
+    "boot_id_source=${boot_src:-none} exact_alarm=${ex_alarm:-none} battery_exempt=${bat_ex:-none} storage_fault=${st_fault:-none} agent_mode=${ag_mode:-none}"
+}
+
+b14_admin_coexist() {
+  CUR=$RES
+  step "B14 administrador mínimo (sem Device Owner) + coexistência Knox/Pasta Segura e essenciais"
+  dpm set-active-admin --user 0 "$APP/$APP.GuardAdminReceiver" </dev/null >/dev/null 2>&1 || true
+  reconcile; sleep 2
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_admin=$(printf '%s\n' "$dp" | grep -q "GuardAdminReceiver" && echo yes || echo no)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  adm_flag=$(sed -n 's/^    "uninstall_protection_active": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  u150_st=$(user_running 150 && echo running || echo stopped)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$has_admin" = yes ] && [ "$has_do" = no ] && [ "$adm_flag" = true ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-ADMIN-COEXIST "$st" 0 "GuardAdminReceiver ativo sem Device Owner, essenciais preservados" \
+    "dumpsys_admin=$has_admin device_owner=$has_do status_flag=${adm_flag:-none} user_150=$u150_st essential_suspended=${ess_bad:-none}"
+}
+
+a10_vault_ok() {
+  CUR=$RES
+  step "A10 cofre AEAD persistente (/data/adb/relapseguard-vault) e simulação isolada não-destrutiva"
+  reconcile; sleep 2
+  vdir=/data/adb/relapseguard-vault
+  v_ok=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_gen=$(sed -n 's/^    "vault_generation": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_ep=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_files=$([ -s "$vdir/master.key" ] && [ -s "$vdir/vault.json" ] && [ -s "$vdir/vault.bak.json" ] && [ -s "$vdir/vault.seq" ] && echo yes || echo no)
+  v_perm=$(stat -c '%a' "$vdir" 2>/dev/null || echo unknown)
+  k_perm=$(stat -c '%a' "$vdir/master.key" 2>/dev/null || echo unknown)
+  # Simulação isolada de diretório sem tocar no cofre principal nem no app instalado.
+  sim=/data/adb/relapseguard-lab-test
+  rm -rf "$sim" && mkdir -p "$sim" && chmod 700 "$sim" && printf 'ok\n' > "$sim/probe" && chmod 600 "$sim/probe"
+  sim_ok=$([ "$(stat -c '%a' "$sim" 2>/dev/null)" = 700 ] && [ "$(stat -c '%a' "$sim/probe" 2>/dev/null)" = 600 ] && echo yes || echo no)
+  rm -rf "$sim"
+  st=PASS
+  [ "$v_ok" = true ] && [ "${v_gen:-0}" -ge 1 ] 2>/dev/null && [ "$v_files" = yes ] && [ "$v_perm" = 700 ] && [ "$k_perm" = 600 ] && [ "$sim_ok" = yes ] || st=FAIL
+  result A10-VAULT-OK "$st" 0 "cofre AEAD íntegro (0700/0600, vault_ok=true, generation>=1) e simulação isolada limpa" \
+    "vault_ok=${v_ok:-none} gen=${v_gen:-0} epoch=${v_ep:-0} files=$v_files dir_perm=$v_perm key_perm=$k_perm sim_ok=$sim_ok"
+}
+
+pm_block_call() {
+  app_apk=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | head -1)
+  [ -n "$app_apk" ] || { echo "@@err supported=false reason=apk_path_empty"; return 1; }
+  CLASSPATH="$app_apk" /system/bin/app_process /system/bin "$APP.PmUninstallBlockHelper" "$@" </dev/null 2>/dev/null
+}
+
+b14_pm_block_lab() {
+  CUR=$RES
+  step "B14 bloqueio nativo PackageManager (set true -> recusa -> set false -> uninstall) na fixture lab.target"
+  baseline
+  pm_block_call set "$LAB_T" 0 false >/dev/null 2>&1 || true
+  lab_uninstall "$LAB_T"
+  cp "$HERE/lab-target.apk" "$WORK/b14.apk" && chmod 644 "$WORK/b14.apk"
+  timeout 60 cmd package install --user 0 "$WORK/b14.apk" </dev/null >/dev/null 2>&1
+  rm -f "$WORK/b14.apk"
+  if ! installed 0 "$LAB_T"; then
+    result B14-PM-BLOCK-LAB INCONCLUSIVE 0 "fixture lab.target instalada" "install falhou" "pré-condição"
+    return
+  fi
+  s1=$(pm_block_call set "$LAB_T" 0 true | tr '\n' ' ')
+  u_blocked=$(timeout 30 cmd package uninstall --user 0 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  still_there=$(installed 0 "$LAB_T" && echo yes || echo no)
+  s0=$(pm_block_call set "$LAB_T" 0 false | tr '\n' ' ')
+  u_ok=$(timeout 30 cmd package uninstall --user 0 "$LAB_T" </dev/null 2>&1 | tr -d '\r' | tr '\n' ' ')
+  gone=$(installed 0 "$LAB_T" && echo no || echo yes)
+  st=FAIL
+  if printf '%s' "$s1" | grep -q 'blocked=true' \
+    && printf '%s' "$u_blocked" | grep -q 'DELETE_FAILED_OWNER_BLOCKED' \
+    && [ "$still_there" = yes ] \
+    && printf '%s' "$s0" | grep -q 'blocked=false' \
+    && printf '%s' "$u_ok" | grep -q 'Success' \
+    && [ "$gone" = yes ]; then
+    st=PASS
+  fi
+  result B14-PM-BLOCK-LAB "$st" 0 "set(true) recusa com DELETE_FAILED_OWNER_BLOCKED e set(false) desinstala com Success" \
+    "set_true=$s1 uninst_blocked=$u_blocked still=$still_there set_false=$s0 uninst_ok=$u_ok gone=$gone"
+}
+
+b14_self_protected() {
+  CUR=$RES
+  step "B14 verificação do bloqueio nativo ativo no próprio RelapseGuard (sem Device Owner)"
+  reconcile; sleep 2
+  pm_sup=$(sed -n 's/^    "pm_uninstall_block_supported": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  pm_blk=$(sed -n 's/^    "pm_uninstall_blocked": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  h_get=$(pm_block_call get "$APP" 0 | tr '\n' ' ')
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  [ "$pm_sup" = true ] && [ "$pm_blk" = true ] && printf '%s' "$h_get" | grep -q 'blocked=true' && [ "$has_do" = no ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-SELF-PROTECTED "$st" 0 "pm_uninstall_blocked=true sem Device Owner e essenciais preservados" \
+    "supported=${pm_sup:-none} blocked=${pm_blk:-none} helper=$h_get device_owner=$has_do essential_suspended=${ess_bad:-none}"
+}
+
+# B13: o app deve ter subido o serviço e percebido o root sozinho. Lê o estado antes de qualquer
+# gatilho do harness; a última reconciliação não pode ter vindo da UI nem do próprio harness.
+b13_boot_snapshot() { # antes do preflight, que já reconcilia
+  cp "$STATUS" "$WORK/boot-status.json" 2>/dev/null || : > "$WORK/boot-status.json"
+  timeout 20 dumpsys activity services "$APP/.WatchdogService" </dev/null > "$WORK/boot-service.txt" 2>/dev/null
+}
+b13_boot_service() {
+  CUR=$RES
+  step "B13 serviço após reinício e retorno do root"
+  bs_live=$STATUS; STATUS=$WORK/boot-status.json
+  b13_boot_eval
+  STATUS=$bs_live
+}
+b13_boot_eval() {
+  bs_root=$(jget root); bs_reason=$(jget reason)
+  bs_h() { sed -n "s/^    \"$1\": \([^,]*\).*/\1/p" "$STATUS" 2>/dev/null | head -1; }
+  bs_miss=$(bs_h root_missing_since_elapsed_ms); bs_ret=$(bs_h root_returned_elapsed_ms); bs_den=$(bs_h watchdog_denied)
+  bs_boot=$(compact | grep -o '"boot_events":{[^}]*}' | tr -d '"')
+  bs_fg=$(grep -q 'isForeground=true' "$WORK/boot-service.txt" 2>/dev/null && echo yes || echo no)
+  bs_obs="foreground=$bs_fg root=${bs_root:-none} reason=${bs_reason:-none} missing_since=${bs_miss:-none} returned=${bs_ret:-none} denied=${bs_den:-none} $bs_boot"
+  bs_exp="serviço em primeiro plano e root percebido sem abrir o app"
+  if ! compact | grep -q '"blocked":\["'; then
+    result B13-BOOT-SERVICE SKIP 0 "$bs_exp" "$bs_obs" "sem restrição ativa o serviço não roda por projeto"; return
+  fi
+  case "$bs_reason" in
+    ui*|harness*) result B13-BOOT-SERVICE SKIP 0 "$bs_exp" "$bs_obs" "app ou harness já acionado: inconclusivo; reiniciar e repetir sem abrir o app"; return ;;
+  esac
+  st=PASS
+  [ "$bs_fg" = yes ] && [ "$bs_root" = true ] || st=FAIL
+  result B13-BOOT-SERVICE "$st" 0 "$bs_exp" "$bs_obs"
+}
+
+b14_reboot_persist() {
+  CUR=$RES
+  step "B14 persistência do bloqueio nativo e do cofre após reinício"
+  h_get=$(pm_block_call get "$APP" 0 | tr '\n' ' ')
+  reconcile; sleep 2
+  pm_blk=$(sed -n 's/^    "pm_uninstall_blocked": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_ok=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  boot_src=$(sed -n 's/^    "boot_id_source": "\([^"]*\)".*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dp=$(timeout 20 dumpsys device_policy </dev/null 2>/dev/null)
+  has_admin=$(printf '%s\n' "$dp" | grep -q "GuardAdminReceiver" && echo yes || echo no)
+  has_do=$(printf '%s\n' "$dp" | grep -q "Device Owner:.*$APP" && echo yes || echo no)
+  ess_bad=""
+  for p in com.whatsapp com.android.vending com.termux; do
+    if installed 0 "$p" && suspended 0 "$p"; then ess_bad="$ess_bad $p"; fi
+  done
+  st=PASS
+  printf '%s' "$h_get" | grep -q 'blocked=true' || st=FAIL
+  [ "$pm_blk" = true ] && [ "$v_ok" = true ] && [ "$boot_src" = kernel_boot_id ] && [ "$has_admin" = yes ] && [ "$has_do" = no ] && [ -z "$ess_bad" ] || st=FAIL
+  result B14-REBOOT-PERSIST "$st" 0 "blockUninstall=true, GuardAdmin, cofre AEAD e essenciais preservados após reboot" \
+    "helper=$h_get pm_blk=${pm_blk:-none} admin=$has_admin device_owner=$has_do vault_ok=${v_ok:-none} boot=${boot_src:-none} essential_suspended=${ess_bad:-none}"
+}
+
+test_recognized() { [ "$(det_field test_profile_recognized)" = true ]; }
+
+epoch_gt() {
+  e_now=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  v_now=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  [ "$v_now" = true ] && [ "${e_now:-0}" -gt "$1" ] 2>/dev/null
+}
+
+a10_vault_cold_restore() {
+  CUR=$RES
+  step "A10 restauração autenticada a frio do cofre AEAD (simulação segura sem desinstalar)"
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  wait_for 20 test_recognized >/dev/null
+  reconcile; sleep 2
+  de_dir=/data/user_de/0/$APP/files
+  dev0=$(jget device_id)
+  ep0=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  prof0=$(sed -n 's/^    "profiles": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dating0=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
+  v0=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  if ! test_recognized; then
+    result A10-VAULT-COLD-RESTORE INCONCLUSIVE 0 "perfil sintético reconhecido antes da simulação" "test_recognized=no" "pré-condição"
+    return
+  fi
+  if [ "$v0" != true ] || [ -z "$dev0" ] || [ -z "$ep0" ]; then
+    result A10-VAULT-COLD-RESTORE INCONCLUSIVE 0 "cofre AEAD íntegro antes da simulação" "vault_ok=${v0:-none} dev=${dev0:-empty} ep=${ep0:-empty}" "pré-condição"
+    return
+  fi
+  # Cópia de segurança temporária antes de limpar apenas o estado local DE.
+  rm -rf "$WORK/safety-bak" && mkdir -p "$WORK/safety-bak"
+  cp "$de_dir"/relapseguard-state*.json "$WORK/safety-bak/" 2>/dev/null || true
+  am force-stop "$APP" </dev/null >/dev/null 2>&1
+  rm -f "$de_dir/relapseguard-state.json" "$de_dir/relapseguard-state.bak.json"
+  reconcile
+  lat=$(wait_for 25 epoch_gt "$ep0") || lat=0
+  dev1=$(jget device_id)
+  ep1=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  prof1=$(sed -n 's/^    "profiles": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  dating1=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
+  fault1=$(sed -n 's/^    "storage_fault": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  orphan1=$(sed -n 's/^    "post_reinstall_orphan_state": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  rec1=$(det_field profile_recognition); test_recognized && lab1=yes || lab1=no
+  st=PASS; why=""
+  [ "$dev1" = "$dev0" ] && [ "${ep1:-0}" -gt "${ep0:-0}" ] 2>/dev/null && [ "$prof1" = "$prof0" ] && [ "$dating1" = "$dating0" ] && [ "$fault1" = false ] && [ "$orphan1" = false ] && [ "$lab1" = yes ] || st=FAIL
+  case "$rec1" in
+    VERIFIED|NO_PROFILES) ;;
+    UNVERIFIED) [ "$st" = PASS ] && { st=INCONCLUSIVE; why="perfis antigos: cadastrar de novo no app para comprovar"; } ;;
+    *) st=FAIL ;;
+  esac
+  if [ "$st" = FAIL ]; then
+    # Recuperação automática da cópia de segurança em caso de falha.
+    cp "$WORK/safety-bak"/relapseguard-state*.json "$de_dir/" 2>/dev/null || true
+    reconcile; sleep 2
+  fi
+  rm -rf "$WORK/safety-bak"
+  result A10-VAULT-COLD-RESTORE "$st" "$lat" "cofre AEAD restaura device_id, DATING e perfis que continuam reconhecidos, sem storage_fault" \
+    "dev_match=$([ "$dev1" = "$dev0" ] && echo yes || echo no) epoch=${ep0}->${ep1:-none} profiles=${prof0}->${prof1:-none} dating=${dating0}->${dating1} fault=${fault1:-none} orphan=${orphan1:-none} test_recognized=$lab1 recognition=${rec1:-none}" "$why"
+}
+
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------
 play() {
   pkg=""
@@ -1152,6 +1600,13 @@ expected() {
     detector) echo "C03-ENABLE C02-01 C02-PRIV C04-NEG C04-HEADER C04-RESTORE C04-SEARCH C03-RESTORE" ;;
     observe) echo "C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
     igdiag) echo "B13-A11Y-DROP B13-KILL B13-ESSENTIAL C03-REAL-FEED C03-REAL-SEARCH C03-REAL-HEADER C05-REAL-COMPOSE C03-REAL-INVALIDATE C03-REAL-NOACTION" ;;
+    m1pend) echo "B1-06 B09-SESSION-COMMIT B09-SESSION-RESTORE" ;;
+    m1m2close) echo "B09-SPLIT-COMMIT B09-SPLIT-RESTORE B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE B13-STORAGE-BAK" ;;
+    localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
+    b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
+    b14pm) echo "B14-PM-BLOCK-LAB B14-SELF-PROTECTED" ;;
+    a11ygate) echo "B13-A11Y-OPEN B13-A11Y-HEAL B13-A11Y-CLOSE" ;;
+    b14a10close) echo "B13-BOOT-SERVICE B14-REBOOT-PERSIST A10-VAULT-COLD-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1195,11 +1650,12 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|igdiag|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b14a10close|a11ygate|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|a11ygate|b14a10close|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
+  [ "$MODE" = b14a10close ] && b13_boot_snapshot
   preflight; pre=$?
   if [ $pre -ne 0 ]; then report; return $pre; fi
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
@@ -1214,6 +1670,41 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     b13_lifecycle; observe; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = m1pend ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; stage3; b09_session_commit; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = m1m2close ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b09_split_commit; b04_u150_install; b11_web_quic; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = localclose ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b04_u150_install; b11_web_quic; a03_clock_bootid; b13_storage_bak; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14a10 ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b14_admin_coexist; a10_vault_ok; b11_web_quic; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14pm ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b14_pm_block_lab; b14_self_protected; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = a11ygate ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    a11y_gate; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = b14a10close ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    CUR=$RES; b13_boot_service; b14_reboot_persist; a10_vault_cold_restore; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

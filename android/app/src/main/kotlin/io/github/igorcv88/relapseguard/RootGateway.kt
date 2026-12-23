@@ -4,14 +4,17 @@ import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PmOutput
 import io.github.igorcv88.relapseguard.core.WebRules
 import java.io.File
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Helper KernelSU com operações tipadas. Não existe API de shell genérico: cada método monta
  * um comando fixo e os únicos parâmetros variáveis são package IDs validados por regex, ids
  * numéricos e arquivos do próprio app. Nada aqui lê ou registra conteúdo de apps.
  */
-class RootGateway(private val ownPackage: String) {
+class RootGateway(private val ownPackage: String, private val ownApkPath: String = "") {
     class RootUnavailable(msg: String, cause: Throwable? = null) : Exception(msg, cause)
 
     /**
@@ -84,13 +87,36 @@ class RootGateway(private val ownPackage: String) {
 
     fun unsuspend(targets: Set<PackageTarget>) = setSuspended(targets, false)
 
+    data class PlaceholderInstallResult(
+        val installedUser0: Boolean,
+        val secondaryStatus: Map<Int, String> = emptyMap(),
+    )
+
     /** Instala um placeholder assinado pelo app para todos os usuários. */
-    fun installPlaceholder(apk: File, packageName: String): Boolean {
+    fun installPlaceholder(apk: File, packageName: String): Boolean =
+        installPlaceholderForUsers(apk, packageName, emptyList()).installedUser0
+
+    /**
+     * B04/B07: instala o placeholder no usuário 0 e projeta para perfis secundários ativos
+     * (ex.: Pasta Segura / usuário 150) via `install-existing --user <uid>`, registrando se o
+     * container aceitou ou recusou a projeção (sem mascarar limitação Knox).
+     */
+    fun installPlaceholderForUsers(apk: File, packageName: String, secondaryUsers: List<Int>): PlaceholderInstallResult {
         require(PackageTarget.PACKAGE.matches(packageName) && packageName != ownPackage)
         require(apk.canonicalPath.contains("/$ownPackage/") && apk.name.matches(Regex("^ph-[A-Za-z0-9_.]+\\.apk$")))
         val tmp = "/data/local/tmp/rg-${apk.name}"
         val out = run("cat '${apk.canonicalPath}' > '$tmp' && chmod 644 '$tmp' && cmd package install --user all '$tmp'; rm -f '$tmp'")
-        return out.lineSequence().any { it.trim() == "Success" }
+        val ok0 = out.lineSequence().any { it.trim() == "Success" }
+        if (!ok0 || secondaryUsers.isEmpty()) return PlaceholderInstallResult(ok0)
+        val sec = LinkedHashMap<Int, String>()
+        secondaryUsers.filter { it > 0 }.forEach { uid ->
+            val proj = runCatching { run("cmd package install-existing --user $uid $packageName") }.getOrDefault("")
+            sec[uid] = when {
+                "installed for user" in proj.lowercase() || proj.lineSequence().any { it.trim() == "Success" } -> "projected"
+                else -> "platform_restricted"
+            }
+        }
+        return PlaceholderInstallResult(true, sec)
     }
 
     /** Remove um pacote somente se o versionName observado for o marcador do placeholder. */
@@ -199,6 +225,116 @@ class RootGateway(private val ownPackage: String) {
         run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")
     }
 
+    /** Permissões do [DetectorGuard]: alterar a lista de acessibilidade e ver qual app está aberto. */
+    fun grantDetectorGuard() {
+        run("pm grant $ownPackage android.permission.WRITE_SECURE_SETTINGS; appops set $ownPackage GET_USAGE_STATS allow")
+    }
+
+    /** B14: ativa o administrador mínimo de dispositivo (sem Device Owner, preservando Knox/Pasta Segura). */
+    fun enableDeviceAdmin(component: String): Boolean {
+        if (!COMPONENT.matches(component)) return false
+        val out = run("dpm set-active-admin --user 0 '$component'")
+        return "success" in out.lowercase()
+    }
+
+    /** B14: resultado da leitura/alteração da flag nativa `blockUninstall` no `PackageManagerService`. */
+    data class PmUninstallBlockStatus(val supported: Boolean, val blocked: Boolean, val detail: String = "")
+
+    fun getPmUninstallBlocked(packageName: String, userId: Int = 0): PmUninstallBlockStatus =
+        runPmUninstallBlock("get", packageName, userId, null)
+
+    fun setPmUninstallBlocked(packageName: String, blocked: Boolean, userId: Int = 0): PmUninstallBlockStatus =
+        runPmUninstallBlock("set", packageName, userId, blocked)
+
+    private fun runPmUninstallBlock(op: String, packageName: String, userId: Int, blocked: Boolean?): PmUninstallBlockStatus {
+        require(PackageTarget.PACKAGE.matches(packageName) && userId >= 0)
+        val apk = ownApkPath
+        if (apk.isEmpty() || !apk.endsWith(".apk") || '\'' in apk || '"' in apk || '$' in apk || '`' in apk) {
+            return PmUninstallBlockStatus(false, false, "invalid_apk_path")
+        }
+        val argBool = if (blocked != null) " $blocked" else ""
+        val cls = PmUninstallBlockHelper::class.java.name
+        val out = run("CLASSPATH='$apk' /system/bin/app_process /system/bin $cls $op $packageName $userId$argBool")
+        val okLine = out.lineSequence().firstOrNull { it.startsWith("@@ok ") }
+        if (okLine != null) {
+            val isBlocked = "blocked=true" in okLine
+            return PmUninstallBlockStatus(supported = true, blocked = isBlocked, detail = okLine)
+        }
+        val errLine = out.lineSequence().firstOrNull { it.startsWith("@@err ") } ?: out.trim().take(120)
+        return PmUninstallBlockStatus(supported = false, blocked = false, detail = errLine)
+    }
+
+    /** A10: leitura bruta do cofre persistente fora do sandbox do APK (`/data/adb/relapseguard-vault`). */
+    data class RawVault(val primary: String?, val backup: String?, val minGeneration: Long)
+
+    /** A10: garante existência da chave mestra (32 bytes, 0600 root:root) sem sobrescrever chave existente. */
+    fun ensureVaultMasterKey(): ByteArray? {
+        val out = run(
+            "mkdir -p $VAULT_DIR && chmod 700 $VAULT_DIR && " +
+                "if [ ! -s $VAULT_DIR/master.key ]; then " +
+                "head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > $VAULT_DIR/master.key.tmp && " +
+                "chmod 600 $VAULT_DIR/master.key.tmp && mv $VAULT_DIR/master.key.tmp $VAULT_DIR/master.key && " +
+                "cp $VAULT_DIR/master.key $VAULT_DIR/master.key.bak && chmod 600 $VAULT_DIR/master.key.bak; fi && " +
+                "cat $VAULT_DIR/master.key",
+        ).trim()
+        if (!HEX64.matches(out)) return null
+        return ByteArray(32) { i -> out.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+    }
+
+    /** A10: grava envelope AEAD do cofre e contador anti-rollback atomicamente (`0600` root:root). */
+    fun writeVault(envelopeJson: String, generation: Long): Boolean {
+        require(generation >= 1L)
+        val b64 = android.util.Base64.encodeToString(envelopeJson.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val out = run(
+            "mkdir -p $VAULT_DIR && chmod 700 $VAULT_DIR && " +
+                "printf '%s' '$b64' | base64 -d > $VAULT_DIR/vault.json.tmp && chmod 600 $VAULT_DIR/vault.json.tmp && " +
+                "mv $VAULT_DIR/vault.json.tmp $VAULT_DIR/vault.json && " +
+                "cp $VAULT_DIR/vault.json $VAULT_DIR/vault.bak.json && chmod 600 $VAULT_DIR/vault.bak.json && " +
+                "printf '%s\\n' '$generation' > $VAULT_DIR/vault.seq.tmp && chmod 600 $VAULT_DIR/vault.seq.tmp && " +
+                "mv $VAULT_DIR/vault.seq.tmp $VAULT_DIR/vault.seq && echo '@@ok'",
+        )
+        return out.lineSequence().any { it.trim() == "@@ok" }
+    }
+
+    /** A10: guarda à parte um cofre que não pôde ser aberto, antes de qualquer nova gravação. */
+    fun setAsideVault(): Boolean {
+        val out = run(
+            "ok=1; for f in vault.json vault.bak.json; do if [ -s $VAULT_DIR/\$f ]; then " +
+                "cp $VAULT_DIR/\$f $VAULT_DIR/\$f.unreadable && chmod 600 $VAULT_DIR/\$f.unreadable || ok=0; fi; done; " +
+                "[ \$ok = 1 ] && echo '@@ok'",
+        )
+        return out.lineSequence().any { it.trim() == "@@ok" }
+    }
+
+    /** A10: lê cofre principal, backup e contador mínimo anti-rollback. */
+    fun readVault(): RawVault {
+        val out = run(
+            "echo '@@seq'; cat $VAULT_DIR/vault.seq 2>/dev/null || echo 0; " +
+                "echo '@@pri'; if [ -s $VAULT_DIR/vault.json ]; then base64 $VAULT_DIR/vault.json | tr -d '\\n'; echo ''; fi; " +
+                "echo '@@bak'; if [ -s $VAULT_DIR/vault.bak.json ]; then base64 $VAULT_DIR/vault.bak.json | tr -d '\\n'; echo ''; fi",
+        )
+        var section = ""
+        var seq = 0L
+        var priB64 = ""
+        var bakB64 = ""
+        for (line in out.lineSequence()) {
+            when (val t = line.trim()) {
+                "@@seq" -> section = "seq"
+                "@@pri" -> section = "pri"
+                "@@bak" -> section = "bak"
+                else -> when (section) {
+                    "seq" -> seq = t.toLongOrNull() ?: seq
+                    "pri" -> if (t.isNotEmpty()) priB64 += t
+                    "bak" -> if (t.isNotEmpty()) bakB64 += t
+                }
+            }
+        }
+        fun decode(b: String): String? = b.takeIf { it.isNotEmpty() }?.let {
+            runCatching { String(android.util.Base64.decode(it, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
+        }
+        return RawVault(decode(priB64), decode(bakB64), seq)
+    }
+
     private fun setSuspended(targets: Set<PackageTarget>, suspended: Boolean) {
         val verb = if (suspended) "suspend" else "unsuspend"
         targets.groupBy { it.userId }.forEach { (user, list) ->
@@ -207,7 +343,18 @@ class RootGateway(private val ownPackage: String) {
         }
     }
 
-    private fun run(command: String): String {
+    /** B13: sondagem barata do root. Sem `su` no sistema a execução falha na hora, sem comando root. */
+    fun available(): Boolean = try {
+        run("id -u", PROBE_TIMEOUT_S).trim() == "0"
+    } catch (_: RootUnavailable) {
+        false
+    }
+
+    /**
+     * A leitura corre em thread própria: um `su` travado (ex.: root sendo carregado) não pode prender a
+     * thread do Enforcer, que é única, antes que o limite de tempo seja avaliado.
+     */
+    private fun run(command: String, timeoutS: Long = TIMEOUT_S): String {
         val p = try {
             // stderr descartado no próprio shell root: evita bloqueio de pipe e mantém a saída parseável.
             ProcessBuilder("su", "-c", "( $command ) 2>/dev/null").start()
@@ -215,10 +362,20 @@ class RootGateway(private val ownPackage: String) {
             throw RootUnavailable("su not available: ${e.javaClass.simpleName}", e)
         }
         p.outputStream.close()
-        val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(TIMEOUT_S, TimeUnit.SECONDS)) {
+        val reader = FutureTask { p.inputStream.bufferedReader().readText() }
+        Thread(reader, "rg-su-reader").apply { isDaemon = true }.start()
+        val out = try {
+            reader.get(timeoutS, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
             p.destroyForcibly()
-            throw RootUnavailable("root command timed out")
+            throw RootUnavailable("root command timed out", e)
+        } catch (e: ExecutionException) {
+            p.destroyForcibly()
+            throw RootUnavailable("root output unreadable: ${e.cause?.javaClass?.simpleName}", e)
+        }
+        if (!p.waitFor(EXIT_TIMEOUT_S, TimeUnit.SECONDS)) {
+            p.destroyForcibly()
+            throw RootUnavailable("root command did not exit")
         }
         if (p.exitValue() != 0 && out.isBlank()) throw RootUnavailable("root denied or command failed (${p.exitValue()})")
         return out
@@ -226,6 +383,10 @@ class RootGateway(private val ownPackage: String) {
 
     companion object {
         private const val TIMEOUT_S = 60L
+        private const val PROBE_TIMEOUT_S = 10L
+        private const val EXIT_TIMEOUT_S = 5L
+        private const val VAULT_DIR = "/data/adb/relapseguard-vault"
+        private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
         val FAMILIES = listOf("iptables", "ip6tables")
         private val COMPONENT = Regex("^[A-Za-z0-9_.]+/[A-Za-z0-9_.\\$]+$")
     }

@@ -15,6 +15,16 @@
         android:name="android.permission.INTERACT_ACROSS_USERS"
         tools:ignore="ProtectedPermissions" />
     <!--
+        Concedidas via root (pm grant / appops): o detector só fica ligado com um app monitorado em
+        primeiro plano e é religado se desligado por fora. Só nomes de pacote; nada é gravado.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <!--
         Necessária: sem visibilidade, o sistema filtra PACKAGE_ADDED/REMOVED e PACKAGES_UNSUSPENDED
         de pacotes invisíveis ao receptor (falhas físicas B1-04/B2-01). Também lê o certificado de
         placeholders. App distribuído fora da Play Store; nenhum dado de apps é lido ou exportado.
@@ -40,6 +50,7 @@
 
         <service
             android:name=".WatchdogService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -81,5 +92,18 @@
         <receiver
             android:name=".HarnessReceiver"
             android:exported="false" />
+
+        <!-- B14: administrador mínimo (políticas vazias) para proteção contra desinstalação convencional. -->
+        <receiver
+            android:name=".GuardAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

@@ -11,7 +11,7 @@ import java.time.Instant
  * - Recebe estado retido do coordenador e aplica cada sessão com [SessionEngine.acceptRemote]:
  *   o estado remoto só acrescenta sessões; nunca encurta nem encerra uma sessão local.
  * - Recibo do coordenador remove o evento do outbox ([SessionEngine.acknowledge]).
- * - Custodiante (A07): fixado na primeira vez; troca só com concessão `change_custodian` do atual
+ * - Custodiante (A07): fixado na primeira vez, ou após 48 h se já houver restrição ativa; troca só com concessão `change_custodian` do atual
  *   ou após 48 h observando o mesmo candidato. Quem controla o coordenador não troca a autoridade.
  * - Concessões de recuperação verificadas aqui com [RecoveryVerifier], uso único.
  */
@@ -31,6 +31,15 @@ data class SyncState(
     val counters: Map<String, Int> = emptyMap(),
 ) {
     fun count(key: String) = copy(counters = counters + (key to (counters[key] ?: 0) + 1))
+}
+
+/**
+ * Quando a configuração de sincronização pode mudar. Sem restrição, sempre. Só com bloqueio permanente,
+ * apenas a primeira configuração. Durante sessão, nunca. Remover ou trocar não encerra proteção.
+ */
+object SyncConfigRule {
+    fun allowed(flow: FlowStatus, hasConfig: Boolean, removing: Boolean): Boolean =
+        flow is FlowStatus.Ready && (flow.blocked.isEmpty() || (!hasConfig && !removing))
 }
 
 sealed interface Inbound {
@@ -70,9 +79,18 @@ class SyncCore(private val deviceId: String, private val mac: EnvelopeMac) {
         return s to out
     }
 
-    /** Confirmação do estado recebido com cobertura por capacidade (sem dados pessoais). */
-    fun ack(sync: SyncState, stateSeq: Long, coverage: Map<String, String>, nowMs: Long): Pair<SyncState, String> =
-        seal(sync, "ack", JSONObject().put("state_seq", stateSeq).put("coverage", JSONObject(coverage)).toString(), nowMs)
+    /** Confirmação do estado recebido com cobertura por capacidade e telemetria sanitizada opcional (sem dados pessoais). */
+    fun ack(
+        sync: SyncState,
+        stateSeq: Long,
+        coverage: Map<String, String>,
+        nowMs: Long,
+        health: Map<String, Any>? = null,
+    ): Pair<SyncState, String> {
+        val body = JSONObject().put("state_seq", stateSeq).put("coverage", JSONObject(coverage))
+        if (!health.isNullOrEmpty()) body.put("health", JSONObject(health))
+        return seal(sync, "ack", body.toString(), nowMs)
+    }
 
     fun requestRecovery(sync: SyncState, action: String, requestId: String, nowMs: Long, validityMs: Long = DEFAULT_VALIDITY_MS): Pair<SyncState, String>? {
         val r = RecoveryRequest(requestId, deviceId, action, iso(nowMs), iso(nowMs + validityMs))
@@ -142,17 +160,18 @@ class SyncCore(private val deviceId: String, private val mac: EnvelopeMac) {
     fun applyState(engine: EngineState, sync: SyncState, st: Inbound.State, eng: SessionEngine, now: Now, policy: Policy): Pair<EngineState, SyncState> {
         var es = engine
         var s = sync.copy(lastStateSeq = st.seq)
+        val restricted = eng.status(engine, now, policy).blocked.isNotEmpty()
         for (ev in st.sessions) {
             val (n, r) = eng.acceptRemote(es, now, ev, policy)
             es = n
             s = s.count("remote_" + r.javaClass.simpleName.lowercase())
         }
-        return es to custodianStep(s, st.custodian, now)
+        return es to custodianStep(s, st.custodian, now, restricted)
     }
 
-    private fun custodianStep(s: SyncState, offered: Custodian?, now: Now): SyncState = when {
+    private fun custodianStep(s: SyncState, offered: Custodian?, now: Now, restricted: Boolean): SyncState = when {
         offered == null || offered == s.custodian -> s.copy(candidate = null, candidateAnchor = null)
-        s.custodian == null -> s.copy(custodian = offered, candidate = null, candidateAnchor = null).count("custodian_pinned")
+        s.custodian == null && !restricted -> s.copy(custodian = offered, candidate = null, candidateAnchor = null).count("custodian_pinned")
         s.changeAuthorized -> s.copy(custodian = offered, changeAuthorized = false, candidate = null, candidateAnchor = null).count("custodian_changed")
         offered != s.candidate -> s.copy(candidate = offered, candidateAnchor = Countdown.start(now, PolicyLimits.REDUCTION_GRACE_MS)).count("custodian_candidate")
         Countdown.remaining(s.candidateAnchor!!, now) <= 0 ->
