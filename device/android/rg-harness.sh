@@ -32,8 +32,9 @@
 #   b14pm      curto e não-destrutivo (protocolo 11, ~30 s): prova completa do bloqueio nativo
 #              blockUninstall do PackageManagerService na fixture lab.target (set true -> recusa
 #              DELETE_FAILED_OWNER_BLOCKED -> set false -> uninstall Success) + B14-SELF-PROTECTED.
-#   b14a10close curto e não-destrutivo (protocolo 12, ~30 s): valida persistência após reinício
-#              manual (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
+#   b14a10close curto e não-destrutivo (protocolo 13, ~30 s): valida o serviço após reinício manual e
+#              retorno do root (B13-BOOT-SERVICE, lido antes de qualquer reconciliação do harness; não
+#              abrir o app antes), persistência (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
 #              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança).
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
@@ -190,7 +191,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=12
+HARNESS_PROTOCOL=13
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1400,6 +1401,38 @@ b14_self_protected() {
     "supported=${pm_sup:-none} blocked=${pm_blk:-none} helper=$h_get device_owner=$has_do essential_suspended=${ess_bad:-none}"
 }
 
+# B13: o app deve ter subido o serviço e percebido o root sozinho. Lê o estado antes de qualquer
+# gatilho do harness; a última reconciliação não pode ter vindo da UI nem do próprio harness.
+b13_boot_snapshot() { # antes do preflight, que já reconcilia
+  cp "$STATUS" "$WORK/boot-status.json" 2>/dev/null || : > "$WORK/boot-status.json"
+  timeout 20 dumpsys activity services "$APP/.WatchdogService" </dev/null > "$WORK/boot-service.txt" 2>/dev/null
+}
+b13_boot_service() {
+  CUR=$RES
+  step "B13 serviço após reinício e retorno do root"
+  bs_live=$STATUS; STATUS=$WORK/boot-status.json
+  b13_boot_eval
+  STATUS=$bs_live
+}
+b13_boot_eval() {
+  bs_root=$(jget root); bs_reason=$(jget reason)
+  bs_h() { sed -n "s/^    \"$1\": \([^,]*\).*/\1/p" "$STATUS" 2>/dev/null | head -1; }
+  bs_miss=$(bs_h root_missing_since_elapsed_ms); bs_ret=$(bs_h root_returned_elapsed_ms); bs_den=$(bs_h watchdog_denied)
+  bs_boot=$(compact | grep -o '"boot_events":{[^}]*}' | tr -d '"')
+  bs_fg=$(grep -q 'isForeground=true' "$WORK/boot-service.txt" 2>/dev/null && echo yes || echo no)
+  bs_obs="foreground=$bs_fg root=${bs_root:-none} reason=${bs_reason:-none} missing_since=${bs_miss:-none} returned=${bs_ret:-none} denied=${bs_den:-none} $bs_boot"
+  bs_exp="serviço em primeiro plano e root percebido sem abrir o app"
+  if ! compact | grep -q '"blocked":\["'; then
+    result B13-BOOT-SERVICE SKIP 0 "$bs_exp" "$bs_obs" "sem restrição ativa o serviço não roda por projeto"; return
+  fi
+  case "$bs_reason" in
+    ui*|harness*) result B13-BOOT-SERVICE SKIP 0 "$bs_exp" "$bs_obs" "app ou harness já acionado: inconclusivo; reiniciar e repetir sem abrir o app"; return ;;
+  esac
+  st=PASS
+  [ "$bs_fg" = yes ] && [ "$bs_root" = true ] || st=FAIL
+  result B13-BOOT-SERVICE "$st" 0 "$bs_exp" "$bs_obs"
+}
+
 b14_reboot_persist() {
   CUR=$RES
   step "B14 persistência do bloqueio nativo e do cofre após reinício"
@@ -1511,7 +1544,7 @@ expected() {
     localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
     b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
     b14pm) echo "B14-PM-BLOCK-LAB B14-SELF-PROTECTED" ;;
-    b14a10close) echo "B14-REBOOT-PERSIST A10-VAULT-COLD-RESTORE" ;;
+    b14a10close) echo "B13-BOOT-SERVICE B14-REBOOT-PERSIST A10-VAULT-COLD-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
 }
@@ -1560,6 +1593,7 @@ main() {
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
+  [ "$MODE" = b14a10close ] && b13_boot_snapshot
   preflight; pre=$?
   if [ $pre -ne 0 ]; then report; return $pre; fi
   if [ ! -f "$HERE/lab-target.apk" ] || [ ! -f "$HERE/lab-control.apk" ]; then log "fixtures ausentes"; report; return 1; fi
@@ -1603,7 +1637,7 @@ main() {
   if [ "$MODE" = b14a10close ]; then
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
-    CUR=$RES; b14_reboot_persist; a10_vault_cold_restore; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+    CUR=$RES; b13_boot_service; b14_reboot_persist; a10_vault_cold_restore; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   case "$MODE" in
     regress) stages="reg5 reg4s reg3" ;;

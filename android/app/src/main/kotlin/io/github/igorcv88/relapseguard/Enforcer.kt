@@ -3,6 +3,8 @@ package io.github.igorcv88.relapseguard
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import io.github.igorcv88.relapseguard.core.AgentMode
@@ -24,6 +26,7 @@ import io.github.igorcv88.relapseguard.core.GrantResult
 import io.github.igorcv88.relapseguard.core.Inbound
 import io.github.igorcv88.relapseguard.core.InstagramSurface
 import io.github.igorcv88.relapseguard.core.KnownProfile
+import io.github.igorcv88.relapseguard.core.LateRestore
 import io.github.igorcv88.relapseguard.core.NeverSuspend
 import io.github.igorcv88.relapseguard.core.Now
 import io.github.igorcv88.relapseguard.core.PackageTarget
@@ -41,6 +44,7 @@ import io.github.igorcv88.relapseguard.core.ReconcilePlanner
 import io.github.igorcv88.relapseguard.core.RecoveryVerifier
 import io.github.igorcv88.relapseguard.core.RiskCode
 import io.github.igorcv88.relapseguard.core.RiskEngine
+import io.github.igorcv88.relapseguard.core.RootRetry
 import io.github.igorcv88.relapseguard.core.ServiceCatalog
 import io.github.igorcv88.relapseguard.core.SessionEngine
 import io.github.igorcv88.relapseguard.core.StartResult
@@ -153,6 +157,14 @@ class Enforcer private constructor(private val app: Context) {
     @Volatile private var postReinstallOrphanState: Boolean = false
     @Volatile private var ownedPlaceholderCerts: Set<String> = emptySet()
     @Volatile private var vaultInitialized: Boolean = false
+
+    /** Lido antes de qualquer carga: [StateRepository.load] cria estado novo quando não há nenhum. */
+    private val hadLocalAtStart = repo.hasLocalState()
+
+    /** B13: sondagem do retorno do root. Relógio de uptime: não acorda o aparelho em repouso. */
+    private val rootProbeHandler = Handler(Looper.getMainLooper())
+    private val rootProbe = Runnable { worker.execute(::probeRoot) }
+    private var rootMisses = 0
     private val appSignerCertSha256: String by lazy { computeAppSignerCertSha256() }
     private var currentTiming: ReconcileTiming? = null
     private val risk = RiskEngine(
@@ -162,7 +174,9 @@ class Enforcer private constructor(private val app: Context) {
 
     init {
         worker.execute {
-            ensureVaultInitialized()
+            // Sem estado local a restauração precede a primeira carga; com ele, o cofre espera a
+            // reconciliação confirmar o root, para não atrasar a subida do serviço no boot.
+            if (!hadLocalAtStart) ensureVaultInitialized(late = false)
             val loaded = repo.load()
             profiles = loaded.profiles
             experimentalCache = loaded.experimentalTest.tick(clock.now(), BuildConfig.EXPERIMENTAL_E2E_BUILD)
@@ -223,14 +237,18 @@ class Enforcer private constructor(private val app: Context) {
     /**
      * A10: inicializa ou restaura o cofre AEAD externo na partida a frio sem estado local
      * (pós-reinstalação ou perda total de armazenamento DE), preservando prazos e certificados.
+     * Só conta como inicializado depois de ler o cofre: sem root na partida, tenta de novo quando ele
+     * voltar. [late]: já existe estado criado nesse intervalo. Devolve true se o estado foi restaurado.
      */
-    private fun ensureVaultInitialized() {
-        if (vaultInitialized) return
+    private fun ensureVaultInitialized(late: Boolean): Boolean {
+        if (vaultInitialized) return false
+        val master = runCatching { root.ensureVaultMasterKey() }.getOrNull() ?: return false
+        val raw = runCatching { root.readVault() }.getOrNull() ?: return false
         vaultInitialized = true
-        val hadLocal = repo.hasLocalState()
-        val master = runCatching { root.ensureVaultMasterKey() }.getOrNull() ?: return
-        val raw = runCatching { root.readVault() }.getOrNull() ?: return
         val candidateRaw = raw.primary ?: raw.backup
+        // Cofre de outro deviceId: o estado local nasceu numa partida anterior sem root e não o substitui.
+        val vaultDevice = candidateRaw?.let { VaultCodec.open(master, it, appSignerCertSha256, 0L) as? VaultOpenResult.Ok }?.payload?.state?.deviceId
+        val hadLocal = hadLocalAtStart && (vaultDevice == null || vaultDevice == repo.load().deviceId)
         if (!hadLocal && candidateRaw != null) {
             val opened = VaultCodec.open(master, candidateRaw, appSignerCertSha256, raw.minGeneration)
                 .let { first ->
@@ -245,7 +263,12 @@ class Enforcer private constructor(private val app: Context) {
                     } else {
                         p.state
                     }
-                    repo.save(restored)
+                    val local = if (late) repo.load() else null
+                    repo.save(if (local != null) LateRestore.merge(restored, local) else restored)
+                    if (local != null && local.profiles.profiles.isNotEmpty()) {
+                        // Resumos feitos com a chave provisória não casam com a chave do cofre.
+                        publish(message = "Estado anterior restaurado; recadastre os perfis adicionados sem root")
+                    }
                     val kProf = VaultCodec.deriveProfileHmacKey(master, restored.deviceId)
                     ProfileKey.importKey(kProf)
                     p.syncHmacKeyHex?.let { SyncKey.import(it) }
@@ -255,7 +278,8 @@ class Enforcer private constructor(private val app: Context) {
                     vaultGeneration = maxOf(p.vaultGeneration, raw.minGeneration)
                     vaultOk = true
                     postReinstallOrphanState = false
-                    Log.i(TAG, "A10 vault restored: epoch=$installEpoch gen=$vaultGeneration")
+                    Log.i(TAG, "A10 vault restored: epoch=$installEpoch gen=$vaultGeneration late=$late")
+                    return true
                 }
                 is VaultOpenResult.RollbackDetected, is VaultOpenResult.AuthFailed, is VaultOpenResult.Invalid -> {
                     postReinstallOrphanState = true
@@ -281,9 +305,12 @@ class Enforcer private constructor(private val app: Context) {
                 }
             }
         }
+        return false
     }
 
     private fun persistToVault(s: PersistedState, ourCert: String?, cleanPrepared: Boolean = false) {
+        // Cofre ainda não lido: gravar agora reiniciaria a geração e perderia os certificados históricos.
+        if (!vaultInitialized) return
         runCatching {
             val master = root.ensureVaultMasterKey() ?: return
             val certs = trustedPlaceholderCerts(ourCert)
@@ -852,10 +879,25 @@ class Enforcer private constructor(private val app: Context) {
         _snapshot.value = _snapshot.value.copy(message = message)
     }
 
+    /** Só a thread do Enforcer chama. Com root, encerra a sondagem; sem root, agenda a próxima. */
+    private fun watchRoot(available: Boolean) {
+        rootProbeHandler.removeCallbacks(rootProbe)
+        EventStats.root(available)
+        if (available) rootMisses = 0 else rootProbeHandler.postDelayed(rootProbe, RootRetry.delayMs(rootMisses++))
+    }
+
+    private fun probeRoot() {
+        EventStats.rootProbes.incrementAndGet()
+        if (root.available()) reconcile("root-return") else watchRoot(false)
+    }
+
     private fun effectiveFlow(s: PersistedState, now: Now): FlowStatus {
         if (s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE) return FlowStatus.Ready(emptySet())
         return engine(s).status(s.engine, now, s.policy)
     }
+
+    private fun experimentalRemaining(s: PersistedState, now: Now): Long? =
+        s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD).takeIf { it > 0 }
 
     private fun nextGraceMs(s: PersistedState, now: Now): Long? = listOfNotNull(
         PolicyStore(s.policy, s.pendingPolicy).graceRemainingMs(now)?.takeIf { it > 0 },
@@ -898,6 +940,10 @@ class Enforcer private constructor(private val app: Context) {
         val expRunning = !deactivated && s.experimentalTest.isRunning(now, BuildConfig.EXPERIMENTAL_E2E_BUILD)
         val testPkg = if (deactivated) null else s.testTargets.values.firstOrNull()
 
+        // Alarme e serviço garantidos antes do root: lentidão, travamento ou morte adiante não os perde.
+        Scheduler.schedule(app, flow, true, nextGraceMs(s, now), experimentalRemaining(s, now))
+        WatchdogService.ensureStarted(app, flow, testPkg, s.placeholders.isNotEmpty(), syncStore.config() != null, _snapshot.value.root == false)
+
         val inventory = try {
             root.inventory()
         } catch (e: RootGateway.RootUnavailable) {
@@ -913,6 +959,12 @@ class Enforcer private constructor(private val app: Context) {
                 ),
                 pendingWork = true,
             )
+            return
+        }
+        watchRoot(true)
+        if (ensureVaultInitialized(late = true)) {
+            // Estado substituído pelo do cofre: recomeça a partir dele (só ocorre uma vez por processo).
+            reconcile(reason, queuedAt)
             return
         }
 
@@ -1223,10 +1275,10 @@ class Enforcer private constructor(private val app: Context) {
         }
         currentTiming = null
         if (reason == "watchdog") EventStats.reconciled()
+        if (snap.root == false) watchRoot(false)
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
-        val expRem = s.experimentalTest.remainingMs(now, BuildConfig.EXPERIMENTAL_E2E_BUILD).takeIf { it > 0 }
-        Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), expRem)
-        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured)
+        Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), experimentalRemaining(s, now))
+        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured, rootMissing = snap.root == false)
         if (configured) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
     }
 

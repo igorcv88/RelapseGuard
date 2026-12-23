@@ -1,5 +1,18 @@
 # Checkpoints
 
+## Android B13/A10 — 23/12/2026 · serviço e reaplicação quando o root não existe no boot
+
+**Origem:** relato de uso (serviço não sobrevive ao reinício quando o root se perde e é obtido de novo depois). Causa física **não confirmada**: sem log do aparelho. Defeitos abaixo encontrados por leitura do código.
+
+- `WatchdogService` não era `directBootAware`: o início no `LOCKED_BOOT_COMPLETED` era ignorado até o desbloqueio.
+- O serviço só subia depois de todos os comandos root; a permissão de iniciar em segundo plano dada pelo boot podia expirar antes. Agora alarme e serviço são garantidos antes do root.
+- O retorno do root não gera broadcast e só era percebido no alarme de 5 min. Agora há sondagem apenas enquanto o root falta: 15 s nas 20 primeiras tentativas, depois 60 s, em relógio de uptime (não acorda o aparelho).
+- `RootGateway.run` lia a saída antes de avaliar o limite de tempo: um `su` travado prendia a thread única para sempre. O limite agora cobre a leitura.
+- O cofre A10 era marcado como inicializado mesmo sem root. Quando o root voltava, a gravação reiniciava a geração e perdia os certificados históricos; após reinstalação, o estado novo sobrescrevia o do cofre. Agora só conta depois de lido, nada é gravado antes disso, e a restauração tardia soma sessões e bloqueio permanente locais.
+- Broadcasts de boot e alarme são liberados em até 45 s (limite do sistema: 60 s).
+
+**Não validado:** tudo acima no aparelho. Teste: `b14a10close` (protocolo 13), resultado `B13-BOOT-SERVICE`.
+
 ## Android B14/A10 (`dev/android-m1-closure`) — 18/12/2026 · bloqueio nativo `PackageManagerService` aprovado (`b14pm`, 2/2 PASS)
 
 **Commits validados:** `f7363cc` (`b14a10`, run `50398461813`) e `428a98e` (`b14pm`, run `50406844852`, CI 3/3 verde).

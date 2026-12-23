@@ -19,7 +19,7 @@ reinstalação do sistema e adulteração offline de disco.
 | Desinstalar pela interface normal | Suspensões e placeholders persistem (pertencem ao root); app ausente = sem liberação | Desinstalação exige concessão do custodiante; senha de administrador sozinha não basta |
 | Mudar configurações | Reconciliação por eventos reaplica | Serviço reaplica hosts/políticas; alteração é contada como `tamper` |
 | Matar processo/serviço | Watchdog + alarme exato; estado em armazenamento por dispositivo | Ações de recuperação do serviço; ACL do serviço nega parada a administradores |
-| Reiniciar | Estado e regras reaplicados no boot | Serviço automático; estado persistente |
+| Reiniciar | Estado e regras reaplicados no boot; se o root só volta depois, suspensões persistem e regras web esperam por ele | Serviço automático; estado persistente |
 | Apagar o estado local | Coordenador mantém cópia (estado retido); restaurado ao reconectar | Idem |
 | Ferramentas privilegiadas comuns | Ver limite de root abaixo | Ver limite de administrador abaixo |
 

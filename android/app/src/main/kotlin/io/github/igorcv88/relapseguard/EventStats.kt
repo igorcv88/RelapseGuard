@@ -14,6 +14,17 @@ object EventStats {
     val sessionAbandonFailures = AtomicInteger()
     val watchdogStarts = AtomicInteger()
     val watchdogRestarts = AtomicInteger()
+    val watchdogDenied = AtomicInteger()
+    val rootProbes = AtomicInteger()
+
+    /** Broadcast de boot -> elapsedRealtime do recebimento, neste processo. */
+    val bootEvents = ConcurrentHashMap<String, Long>()
+
+    /** Início da ausência de root em curso e último retorno (elapsedRealtime); 0 = não houve. */
+    @Volatile var rootMissingSince: Long = 0
+        private set
+    @Volatile var rootReturnedAt: Long = 0
+        private set
     @Volatile var mode: String = "not_registered"
     @Volatile var registeredAtElapsed: Long = 0
     @Volatile private var firstPendingAt: Long = 0
@@ -28,6 +39,18 @@ object EventStats {
         val now = SystemClock.elapsedRealtime()
         if (firstPendingAt == 0L) firstPendingAt = now
         lastEventAt = now
+    }
+
+    fun booted(action: String) {
+        bootEvents[action.substringAfterLast('.')] = SystemClock.elapsedRealtime()
+    }
+
+    fun root(available: Boolean) {
+        if (!available && rootMissingSince == 0L) rootMissingSince = SystemClock.elapsedRealtime()
+        if (available && rootMissingSince != 0L) {
+            rootReturnedAt = SystemClock.elapsedRealtime()
+            rootMissingSince = 0L
+        }
     }
 
     fun debounceFired() {

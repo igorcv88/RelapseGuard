@@ -4,7 +4,10 @@ import io.github.igorcv88.relapseguard.core.PackageTarget
 import io.github.igorcv88.relapseguard.core.PmOutput
 import io.github.igorcv88.relapseguard.core.WebRules
 import java.io.File
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Helper KernelSU com operações tipadas. Não existe API de shell genérico: cada método monta
@@ -325,7 +328,18 @@ class RootGateway(private val ownPackage: String, private val ownApkPath: String
         }
     }
 
-    private fun run(command: String): String {
+    /** B13: sondagem barata do root. Sem `su` no sistema a execução falha na hora, sem comando root. */
+    fun available(): Boolean = try {
+        run("id -u", PROBE_TIMEOUT_S).trim() == "0"
+    } catch (_: RootUnavailable) {
+        false
+    }
+
+    /**
+     * A leitura corre em thread própria: um `su` travado (ex.: root sendo carregado) não pode prender a
+     * thread do Enforcer, que é única, antes que o limite de tempo seja avaliado.
+     */
+    private fun run(command: String, timeoutS: Long = TIMEOUT_S): String {
         val p = try {
             // stderr descartado no próprio shell root: evita bloqueio de pipe e mantém a saída parseável.
             ProcessBuilder("su", "-c", "( $command ) 2>/dev/null").start()
@@ -333,10 +347,20 @@ class RootGateway(private val ownPackage: String, private val ownApkPath: String
             throw RootUnavailable("su not available: ${e.javaClass.simpleName}", e)
         }
         p.outputStream.close()
-        val out = p.inputStream.bufferedReader().readText()
-        if (!p.waitFor(TIMEOUT_S, TimeUnit.SECONDS)) {
+        val reader = FutureTask { p.inputStream.bufferedReader().readText() }
+        Thread(reader, "rg-su-reader").apply { isDaemon = true }.start()
+        val out = try {
+            reader.get(timeoutS, TimeUnit.SECONDS)
+        } catch (e: TimeoutException) {
             p.destroyForcibly()
-            throw RootUnavailable("root command timed out")
+            throw RootUnavailable("root command timed out", e)
+        } catch (e: ExecutionException) {
+            p.destroyForcibly()
+            throw RootUnavailable("root output unreadable: ${e.cause?.javaClass?.simpleName}", e)
+        }
+        if (!p.waitFor(EXIT_TIMEOUT_S, TimeUnit.SECONDS)) {
+            p.destroyForcibly()
+            throw RootUnavailable("root command did not exit")
         }
         if (p.exitValue() != 0 && out.isBlank()) throw RootUnavailable("root denied or command failed (${p.exitValue()})")
         return out
@@ -344,6 +368,8 @@ class RootGateway(private val ownPackage: String, private val ownApkPath: String
 
     companion object {
         private const val TIMEOUT_S = 60L
+        private const val PROBE_TIMEOUT_S = 10L
+        private const val EXIT_TIMEOUT_S = 5L
         private const val VAULT_DIR = "/data/adb/relapseguard-vault"
         private val HEX64 = Regex("^[0-9a-fA-F]{64}$")
         val FAMILIES = listOf("iptables", "ip6tables")
