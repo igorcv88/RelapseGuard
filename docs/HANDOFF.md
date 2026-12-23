@@ -1,6 +1,6 @@
 # Handoff — continuidade a partir da `main`
 
-Documento de transferência, escrito no encerramento do Lote 2 (17/12/2026), quando o PR #1 foi integrado à `main`. O documento não substitui o backlog: **`docs/BACKLOG.md` é a fonte única de planejamento e status**. Este arquivo explica onde está cada coisa, o que foi decidido, o que está aprovado fisicamente e o que não está.
+Documento de transferência, atualizado em 23/12/2026, na integração dos PRs #3 a #6 à `main`. **`docs/BACKLOG.md` é a fonte única de planejamento e status**; este arquivo explica onde está cada coisa, o que foi decidido, o que está aprovado fisicamente e o que não está. Se divergirem, vale o backlog; se o backlog divergir do código, vale o código, e a divergência é um achado a registrar.
 
 ## 1. Como continuar
 
@@ -26,10 +26,12 @@ Documento de transferência, escrito no encerramento do Lote 2 (17/12/2026), qua
 ```text
 core/          Kotlin/JVM sem I/O: sessão (monotônica + hora de rede), política com carência de 48 h,
                protocolo v1, catálogo, ledger, cobertura, placeholder (montagem e assinatura v2),
-               regras web, detector (perfis HMAC + RiskEngine), SyncCore (D05)
+               regras web, detector (perfis HMAC + RiskEngine), SyncCore (D05), StateStore (estado persistido),
+               cofre AEAD (A10)
 android/app    App: gatilho manual, Enforcer root (suspensão por usuário/pacote), watchdog por eventos
                (debounce 1,5 s), placeholders, abandono de download, cadeia iptables própria `rg_web`,
-               ContextMonitor (Accessibility), HarnessReceiver (modo teste: 2/5/15 min), SyncClient (MQTT/TLS),
+               ContextMonitor (Accessibility) e DetectorGuard (liga a acessibilidade só com app monitorado
+               aberto), HarnessReceiver (modo teste: 2/5/15 min), SyncClient (MQTT/TLS),
                status.json com decomposição de latência (ReconcileTiming)
 android/fixture Fixtures sintéticas: target, control, controlv2, highver, impostor, social (diag de ciclo de vida)
 catalog/       services.json versionado com fontes; só `official` é aplicado
@@ -38,7 +40,7 @@ coordinator/   Python: envelope HMAC por dispositivo, registro SQLite, ponte MQT
                adaptador AdGuard Home (bloco gerenciado, $client seletivo), add-on HAOS
 windows/       .NET 8: serviço rg-agent.exe (SDDL endurecido, hosts + URLBlocklist do Chrome, pipe com ACL),
                extensão MV3 + Native Messaging, harness PowerShell
-device/android rg-harness.sh (protocolo 6), inventário, PoC de suspensão, template do placeholder
+device/android rg-harness.sh (protocolo 15), inventário, PoC de suspensão, template do placeholder
 ```
 
 Fluxo do MVP multidispositivo (M3): o gatilho local aplica a proteção na hora, sem rede. O dispositivo publica um evento assinado em `rg/v1/<id>/up`. O coordenador valida o evento (seq estritamente crescente, janela de ±10 min, idempotência), mantém a sessão mais longa sem encurtar nenhuma e distribui `state`. Cada agente confirma com `receipt`. Estado remoto só acrescenta sessões; `end_sessions` só vale com concessão do custodiante verificada no próprio dispositivo.
@@ -50,42 +52,48 @@ Fluxo do MVP multidispositivo (M3): o gatilho local aplica a proteção na hora,
 - **E01:** Windows 11 Home, Chrome, usuário com direitos de administrador. Serviço + extensão + IPC autenticado, sem driver; harness em PowerShell.
 - **A07:** custodiante via passkey ES256 (Safari no iPhone), chave fixada em cada dispositivo na primeira vez. Troca de custodiante exige concessão do atual ou carência de 48 h.
 - **B03/B07 (latência):** a instalação pelo PM leva ≈11 s, constante para `--user 0` e `--user all`, para fixture e placeholder. Nenhuma linha de verificação foi capturada, o que não exclui verificação interna. **Decisão:** limitação registrada; não alterar o escopo entre usuários nem desativar verificadores; investigação adiada para depois da consolidação do MVP.
+- **Implantação de HA, AdGuard e MQTT, e IA (17/12):** suspensas por decisão do usuário. Código, testes e CI preservados. Só retomar a pedido dele.
+- **Escopo do gatilho (23/12, decisão do usuário):** no gatilho, o Instagram é bloqueado por inteiro, inclusive o Direct, em todas as plataformas cobertas. Não há uso profissional ou urgente a preservar. Restrições de bateria do aparelho são efêmeras e não servem de premissa.
+- **Sessão (23/12):** todo gatilho real inicia a sessão completa quando não há sessão protetora ativa; nunca prolonga uma existente.
+- **Desativação do agente (23/12):** carência de 48 h, depois confirmação em até 24 h; sem ela, caduca. Confirmada durante sessão, vale ao fim dela, com teto de 24 h. As reduções de política seguem só com a carência de 48 h.
+- **Primeira pessoa de confiança (23/12):** aceita com bloqueio permanente ligado; nesse caso vale após 48 h.
+- **Estado ilegível (23/12):** nunca sobrescreve o último estado bom. Sem nenhuma fonte legível, o app recomeça restritivo e mantém a saída de 48 h.
 - **C04:** o detector não muda por causa das falhas antigas de C04-SEARCH, que vinham do harness.
 
-## 5. Aprovações físicas (aparelho de referência, Android 17 / SDK 37, KernelSU)
+## 5. Aprovações físicas
+
+Android 17 / SDK 37, KernelSU, e Windows 11 Home. Resumo; evidência por item em `docs/checkpoints.md`.
 
 | Item | Evidência | Commit / protocolo |
 |---|---|---|
-| B01, B02, B06, A05 | suspensão, watchdog, placeholder de fixture ausente, assinatura | rodadas B1/B2 |
-| B2-01 / B07 matriz | placeholder após remoção: convencional → VERSION_DOWNGRADE; `-d`, outro certificado e outro certificado com `-d` → UPDATE_INCOMPATIBLE; controles positivos; placeholder intacto | `f6fa9f1`, protocolo 6 (7 PASS) |
-| C02, C03 (fixture), C04, C06 sintéticos | cadastro HMAC, privacidade, acessibilidade preservada/restaurada, cabeçalho (880 ms), negativo, busca (decisão 8 ms, enforcement 664 ms, total 1 000 ms) | `a0d2241`, `73cd615` |
-| H01, H05 | integridade da build (hash/protocolo), parser do PM (`pm_parser=ok`), captura estruturada | `73cd615` |
+| B01, B02, B06, A05 | suspensão, watchdog, placeholder, assinatura | rodadas B1/B2 |
+| B07, B09 | matriz do placeholder com controles; commit de sessão e multi-APK; recusa de instalação real | `f6fa9f1`, `4825620`, `953daa1` |
+| C02, C03, C04, C06 | fixture e Instagram real, sem falso positivo na rolagem; acionamento experimental de 2 min | `feb658a`, `953daa1` |
+| B04, B11, B12, A03 | Pasta Segura, web/QUIC sintética, bloqueio permanente de relacionamento, relógio | `5d36687`, `f7363cc`, `953daa1` |
+| B14 | bloqueio nativo de desinstalação e persistência após reinício | `428a98e`, `82dead5` |
+| Regressão de 23/12 | `regress` + `b14pm`: 17 PASS, 0 FAIL, 1 SKIP | `82dead5`, protocolo 15 |
+| B13, A10 | `b14a10close`: 3 PASS (serviço após reinício, restauração do cofre com perfis reconhecidos) | `82dead5`, protocolo 15 |
+| C03/B13 | `a11ygate`: 3 PASS (acessibilidade sob demanda, na fixture) | `82dead5`, protocolo 15 |
+| Windows E02–E05, E07 | aplicação local, reversão de alterações, extensão, gatilho por perfil sintético | `091fb06`, `aa80ea3` |
 
-Escopo: só fixtures sintéticas e usuário 0. Os estados exatos (AP, AP/PAR, PAR) estão no backlog.
+Os estados exatos (AP, AP/PAR, PAR) estão no backlog.
 
 ## 6. Ainda **não** validado fisicamente (preservar estes estados)
 
-- **Android:**
-  - Instagram real (`observe`, C03);
-  - ponto pré-envio (C05);
-  - usuário 150 / Pasta Segura (B04; B1-06 sempre SKIP por `not_running`);
-  - APKs reais/split e lojas (B09, B10);
-  - web seletiva consolidada (B11);
-  - catálogo aplicado à política real (B12);
-  - robustez de lifecycle (B13);
-  - política permanente combinada com temporária (B03);
-  - sincronização MQTT no aparelho (D05).
-- **Coordenador/LAN:** add-on HAOS instalado (D03/D04), AdGuard Home e gateway (D06–D08), validação integrada (D07, H06).
-- **Windows:** E02–E07. O artefato e o harness estão prontos; nada rodou em máquina real.
-- **Recovery Authority (A07):** registro de passkey no Safari do iPhone, concessão verificada no Android e no Windows, carência de 48 h.
+- **Android, só com testes automatizados:** sessão completa por gatilho real nesta versão, confirmação de desativação, primeira pessoa de confiança sob restrição e recuperação de estado ilegível.
+- **Android, sem exercício no aparelho:** root ausente por um período após o boot; acessibilidade sob demanda no Instagram real; reinstalação completa (A10); ponto pré-envio (C05); detector em perfil secundário; sincronização MQTT (D05).
+- **Windows:** mudanças de 23/12 e sincronização (E06).
+- **Coordenador/LAN:** add-on HAOS (D03/D04), AdGuard Home e gateway (D06–D08), validação integrada (D07, H06).
+- **Autoridade de recuperação (A07):** passkey no Safari do iPhone e concessão verificada nos agentes.
 - **IA contextual:** F01–F06 (fase posterior; não bloqueia o MVP).
 - **Revisão final de segurança e privacidade:** H07.
 
 ## 7. Limitações conhecidas
 
-- Instalação do placeholder ≈11 s após a remoção do alvo (janela em que outra instalação concorrente não foi testada).
+- Instalação do placeholder ≈5 s após a remoção do alvo na rodada de 23/12 (≈11 s em 17/12); instalação concorrente nesse intervalo não foi testada.
 - Sem garantia contra root livre: o proprietário mantém o controle administrativo, por definição do produto.
-- Coberturas aparecem como `NOT_SUPPORTED` no status em READY: é o rótulo de READY sem sessão, não falha (a confirmar ao revisar A08).
+- Cobertura web e de download é parcial por desenho (`DEGRADED`); LAN aparece como `NOT_SUPPORTED` até o coordenador ser implantado.
+- O módulo `android/app` não tem testes automatizados próprios: as regras ficam em `core/`, e a integração depende de lint e do harness.
 - Executável Windows sem assinatura de código: o SmartScreen pode alertar.
 - `docs/recovery.md` (recuperação administrativa com comandos root) **não é público**: está no `.gitignore` por decisão do usuário e existe só em cópia local. Não recriar, resumir nem citar seus comandos em arquivos versionados. Versões antigas permanecem no histórico do Git até eventual reescrita autorizada.
 
@@ -107,7 +115,7 @@ O repositório usa objetos git SHA-256; o SourceLink do .NET está desativado po
 Comandos locais de verificação:
 
 ```sh
-./gradlew :core:test detekt :app:lintDebug :app:assembleRelease :fixture:assembleDebug
+./gradlew :core:test detekt :app:lintDebug :app:assembleRelease -PexperimentalE2e=true :fixture:assembleDebug
 (cd coordinator && RG_REQUIRE_CRYPTO=1 python3 -m unittest discover -s tests -t .)
 dotnet test windows/tests/Core.Tests
 shellcheck -s sh device/android/*.sh
@@ -115,16 +123,17 @@ shellcheck -s sh device/android/*.sh
 
 ## 9. Roteiros de validação
 
-- **Android:** `docs/physical-testing.md`. Harness protocolo 6 com modos `regress`, `b07cap`, `phcost`, `searchopen`, `search`, `lote1`, `run`, `detector`, `observe`, `play`, `preflight` e `cleanup`. Não repetir casos aprovados; só regressão quando o código correspondente mudar.
+- **Android:** `docs/physical-testing.md` (protocolo 15). Não repetir casos aprovados; só regressão quando o código correspondente mudar. Harness e APK sempre do mesmo artefato.
 - **Windows:** `docs/windows.md` (instalação como administrador, harness PowerShell, fora de sessão real).
 - **LAN/HA:** `docs/network-d06.md` (AdGuard Home e checklist do gateway; D07 agrupada depois das validações isoladas).
 - **Custódia:** `docs/threat-model.md` §A07 e o portal em `coordinator/relapseguard/web/`.
 - **Recuperação administrativa:** procedimento local do proprietário (fora do Git); o fluxo público é o do custodiante (A07) e da carência de 48 h.
 
-## 10. Próxima ordem sugerida (do backlog §8)
+## 10. Próxima ordem sugerida
 
-1. Windows: instalar o artefato e rodar `rg-harness.ps1` (E07).
-2. Home Assistant: instalar o add-on e conferir o broker (D03/D04), depois o AdGuard Home (D06).
-3. Recovery Authority (A07): passkey no iPhone, concessão no Android e no Windows.
-4. Validação integrada D07/H06 (Android + Windows + LAN).
-5. Android: `observe` com conta institucional pública (C03), C05 e B04 quando o usuário 150 estiver em execução.
+A ordem completa está no backlog §8. Nenhum item abaixo está autorizado só por constar aqui.
+
+1. Windows: instalar o artefato novo e repetir `rg-harness.ps1` (regressão das mudanças de 23/12).
+2. Android: medir a acessibilidade sob demanda no Instagram real; rodar `b14a10close` se o root demorar a voltar em algum reinício.
+3. Custódia (A07) e coordenador (D03/D04): só quando o usuário retomar a implantação. Antes, revisar o protocolo de cadastro e de concessão.
+4. Validação integrada D07/H06 e, por último, build estável. Merge na `main` não é release.

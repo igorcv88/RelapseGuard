@@ -15,7 +15,6 @@
 **Evidência física (23/12, `0.5.0-exp`, protocolo 15, build do PR #6 com o conteúdo de `82dead5`, `build_match=yes`, `fixtures_left=0`):** `regress` + `b14pm`, **17 PASS / 0 FAIL / 1 SKIP**.
 - Sem regressão em `B07` (controles, matriz e latência de ~5,0 s até o placeholder), `C02`, `C03`, `C04-SEARCH`, `B1-06-u0` e `B14-PM`. `profile_recognition=VERIFIED` no uso normal.
 - `B1-06-u150` **SKIP**: usuário 150 não estava em execução e a fixture não foi instalada nele.
-
 - `b14a10close` **3/3 PASS** (após reinício manual): `B13-BOOT-SERVICE` (serviço em primeiro plano, `root=true`, sem abrir o app), `B14-REBOOT-PERSIST` e `A10-VAULT-COLD-RESTORE` (`epoch 1->2`, `test_recognized=yes`, `recognition=VERIFIED`, `fault=false`).
 - `a11ygate` **3/3 PASS**: `B13-A11Y-OPEN` 50 ms, `B13-A11Y-HEAL` 600 ms (`heals 0->1`), `B13-A11Y-CLOSE` 1 180 ms (demais serviços preservados).
 
@@ -33,7 +32,7 @@
 
 **Limites:** primeiros instantes após abrir o app sem detector (medir em `B13-A11Y-OPEN`). Encerramento forçado do RelapseGuard ainda derruba tudo até ele ser aberto de novo.
 
-**Não validado:** tudo no aparelho. Teste: `a11ygate` (protocolo 14).
+**Validado depois:** `a11ygate` 3/3 PASS na fixture (23/12, entrada acima). Instagram real pendente.
 
 ## Android B13/A10 — 23/12/2026 · serviço e reaplicação quando o root não existe no boot
 
@@ -46,7 +45,7 @@
 - O cofre A10 era marcado como inicializado mesmo sem root. Quando o root voltava, a gravação reiniciava a geração e perdia os certificados históricos; após reinstalação, o estado novo sobrescrevia o do cofre. Agora só conta depois de lido, nada é gravado antes disso, e a restauração tardia soma sessões e bloqueio permanente locais.
 - Broadcasts de boot e alarme são liberados em até 45 s (limite do sistema: 60 s).
 
-**Não validado:** tudo acima no aparelho. Teste: `b14a10close` (protocolo 13), resultado `B13-BOOT-SERVICE`.
+**Validado depois:** `B13-BOOT-SERVICE` PASS (23/12, entrada acima). Root ausente por um período após o boot: não exercitado.
 
 ## Android B14/A10 (`dev/android-m1-closure`) — 18/12/2026 · bloqueio nativo `PackageManagerService` aprovado (`b14pm`, 2/2 PASS)
 

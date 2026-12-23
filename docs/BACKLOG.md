@@ -2,15 +2,15 @@
 
 Referência única e permanente de planejamento e status. Os IDs (A/B/C/D/E/F/H) são estáveis e não se confundem com os IDs de teste físico (B1-xx, B2-xx, B3-xx, C0x-xx). A cada checkpoint atualizar: estado, commit, evidência e bloqueador. Versão sanitizada para o repositório público: sem inventário do aparelho, dados pessoais ou logs.
 
-**Baseline do plano:** 16/12/2026, PR #1, HEAD `ae936dd`. **Última atualização:** 18/12/2026, aprovação física `B14` bloqueio nativo `PackageManagerService` (`428a98e`, `0.5.0-exp`, `b14pm`: **2/2 PASS**, `DELETE_FAILED_OWNER_BLOCKED` + reversibilidade + `B14-SELF-PROTECTED` sem Device Owner, `user 0/150` ativos, `DATING` preservado) e preparo do fechamento agrupado `b14a10close` (protocolo 12) antes da retomada multidispositivo M3 (ver §3/§7/§8).
+**Baseline do plano:** 16/12/2026, PR #1, HEAD `ae936dd`. **Última atualização:** 23/12/2026, integração dos PRs #3 a #6 à `main` e validação física de `82dead5` (protocolo 15): `regress` + `b14pm` 17 PASS / 0 FAIL / 1 SKIP, `b14a10close` 3 PASS, `a11ygate` 3 PASS (ver §7/§8).
 
 ## 1. Estado real e limites
 
 - Aparelho de referência: Android com root (KernelSU), bootloader bloqueado, Verified Boot verde, SELinux enforcing. Preservar esse ambiente; nenhuma alteração de boot chain, SELinux ou recovery.
 - Existem: núcleo, assinatura persistente, app Android, suspensão, watchdog, placeholders, PoC de rede, harness físico, detector determinístico de perfis (Lote 1), contrato v1, coordenador/add-on HAOS, portal de custódia (A07), adaptador AdGuard, sincronização Android e agente Windows (Lote 2). Coordenador, LAN, sincronização e custódia estão implementados e testados em CI, **sem validação física**; no Windows, serviço, IPC, `hosts`, política `URLBlocklist` do Chrome, reversão de tamper, extensão Chrome/Native Messaging e gatilho determinístico por perfil sintético foram validados fisicamente (`091fb06`, `aa80ea3`), restando sincronização MQTT (E06) e validação integrada (D07/H06). Não existe ainda: classificador semântico (F).
-- Última evidência física: **Android Instagram real `454.0.0.0.55` (`feb658a`, protocolo 7, `observe`):** **6 PASS / 0 FAIL** (`C03-REAL-FEED` 204 eventos e 0 falsos positivos; `C03-REAL-SEARCH` `0->1`, 188 ms; `C03-REAL-HEADER` `0->1`, 199 ms; `C05-REAL-COMPOSE` `compose_signals 0->1`, `observed_compose 0->1`, `observed_header 1->3`, 205 ms; `C03-REAL-INVALIDATE` `2->4`, 169 ms; `C03-REAL-NOACTION` `flow=READY`, `suspended=no`, `triggers=0`; preflight `coverage_*=IDLE` em `READY`). **Android B13 (`df9a202`, `igdiag`):** **3 PASS / 0 FAIL** (`B13-A11Y-DROP`, `B13-KILL` 12 860 ms, `B13-ESSENTIAL`). **Windows 11 Home (`091fb06`, `aa80ea3`):** 10 PASS no harness principal + 8 PASS na suíte focada E04/E05. **Android anterior (`f6fa9f1`, `73cd615`):** matriz B07 (7 PASS), C04-SEARCH, C02/C03 fixture, H01/H05 aprovados; latência PM ≈11 s registrada (B03). Detalhes em `docs/checkpoints.md`.
+- Última evidência física: `82dead5`, 23/12 (§7). Anteriores: **Android Instagram real `454.0.0.0.55` (`feb658a`, protocolo 7, `observe`):** **6 PASS / 0 FAIL** (`C03-REAL-FEED` 204 eventos e 0 falsos positivos; `C03-REAL-SEARCH` `0->1`, 188 ms; `C03-REAL-HEADER` `0->1`, 199 ms; `C05-REAL-COMPOSE` `compose_signals 0->1`, `observed_compose 0->1`, `observed_header 1->3`, 205 ms; `C03-REAL-INVALIDATE` `2->4`, 169 ms; `C03-REAL-NOACTION` `flow=READY`, `suspended=no`, `triggers=0`; preflight `coverage_*=IDLE` em `READY`). **Android B13 (`df9a202`, `igdiag`):** **3 PASS / 0 FAIL** (`B13-A11Y-DROP`, `B13-KILL` 12 860 ms, `B13-ESSENTIAL`). **Windows 11 Home (`091fb06`, `aa80ea3`):** 10 PASS no harness principal + 8 PASS na suíte focada E04/E05. **Android anterior (`f6fa9f1`, `73cd615`):** matriz B07 (7 PASS), C04-SEARCH, C02/C03 fixture, H01/H05 aprovados; latência PM ≈11 s registrada (B03). Detalhes em `docs/checkpoints.md`.
 - Modelo de ameaça: `docs/threat-model.md` (adversário = o próprio usuário em impulso; autoridade de recuperação do custodiante).
-- **Priorização atual (decisão do usuário, 17/12/2026):** implantação física de Home Assistant, AdGuard Home, MQTT (D02–D08, E06) e trabalhos de IA (F01–F06) **temporariamente suspensos** (código, testes e CI preservados integralmente). Próxima rodada concentrada em **C02–C07 e B13**, priorizando o funcionamento determinístico do detector no **Instagram real no Android**. Testes sintéticos não aprovam o comportamento no Instagram real.
+- **Priorização atual (decisão do usuário, 17/12/2026):** implantação física de Home Assistant, AdGuard Home, MQTT (D02–D08, E06) e trabalhos de IA (F01–F06) **temporariamente suspensos** (código, testes e CI preservados integralmente). Rodada seguinte, já executada, concentrada em **C02–C07 e B13**, priorizando o funcionamento determinístico do detector no **Instagram real no Android**. Testes sintéticos não aprovam o comportamento no Instagram real.
 - Sem validação de proteção contra root livre, garantia de interrupção pré-envio, download ou cobertura web completa. A recuperação administrativa legítima permanece acessível. PoC sintético não aprova serviços reais.
 
 ## 2. Estados, prioridades e marcos
@@ -21,7 +21,7 @@ Estados: **AP** = aprovado fisicamente no escopo indicado; **IMP** = implementad
 |---|---|---|---|
 | M0 | Fundação + suspensão manual | Core testado, APK assinado, suspensão/restauração e boot observados | Base aprovada; pendências em M1 |
 | M1 | Android manual utilizável | Catálogo real verificado; execução, instalação, rede e estado de cobertura testados; recuperação e regressões; download seletivo implementado ou limitação explícita | Em andamento |
-| M2 | Android automático | Detector determinístico de perfis/contexto e gatilho integrado; latência e falsos positivos medidos em laboratório; limite pré-envio explícito | Implementado; validação física pendente |
+| M2 | Android automático | Detector determinístico de perfis/contexto e gatilho integrado; latência e falsos positivos medidos em laboratório; limite pré-envio explícito | Aprovado no Instagram real em modo experimental (18/12); pré-envio (C05) parcial |
 | M3 | MVP multidispositivo | HA coordena agentes; Android e Windows aplicam localmente; LAN autorizada validada; expiração e sincronização offline/reconexão testadas | Pendente |
 | M4 | IA contextual e consolidação | Provedor escolhido com benchmark sintético, fallback determinístico, UI e segurança final, validação física | Pendente |
 
@@ -195,7 +195,7 @@ Preservar WhatsApp, telefonia, saúde, autenticação, trabalho e recuperação 
 | 18/12/2026 | `428a98e` | `B14`: bloqueio nativo `blockUninstall` via `PackageManagerService` (`PmUninstallBlockHelper` + portão de reversibilidade + harness v11 `b14pm`) | verde (run `50406844852`, 3 jobs) | Android `b14pm` (`0.5.0-exp`, protocolo 11): **2 PASS / 0 FAIL** — `B14-PM-BLOCK-LAB` (`DELETE_FAILED_OWNER_BLOCKED` + reversibilidade `Success`) e `B14-SELF-PROTECTED` (`pm_uninstall_blocked=true`, `device_owner=no`, `user 0/150` ativos, `DATING` e essenciais preservados, `fixtures_left=0`). |
 | 23/12/2026 | `82dead5` | Invariantes de sessão, desativação, custódia, estado e reconhecimento de perfis; harness v15 (PR #6) | verde (runs `51396982481`, `51396995860`, 3 jobs) | Android `regress` + `b14pm` (`0.5.0-exp`, protocolo 15): **17 PASS / 0 FAIL / 1 SKIP** (`B1-06-u150`, usuário 150 parado). `b14a10close`: **3 PASS**. `a11ygate`: **3 PASS** |
 
-## 8. Próximos passos (prioridade reorganizada — 18/12/2026)
+## 8. Próximos passos (atualizado em 23/12/2026)
 
 **Concluído fisicamente na build `0.5.0-exp` (`953daa1` + `5d36687` + `f7363cc` + `428a98e`):**
 1. Instagram real E2E (feed sem FP, perfil, Direct, expiração 120 s), Play Store/App Manager, `B04-U150-INSTALL` (Pasta Segura `user 150`), `B09-SPLIT`, `B11-WEB-QUIC` + `RESTORE` preservando `DATING`, `A03-CLOCK-BOOTID`, `B13-STORAGE-BAK`, `A10-VAULT-OK`, `B14-PM-BLOCK-LAB` (`DELETE_FAILED_OWNER_BLOCKED` + reversibilidade) e `B14-SELF-PROTECTED`. Não repetir esses cenários.
@@ -204,7 +204,9 @@ Preservar WhatsApp, telefonia, saúde, autenticação, trabalho e recuperação 
 2. Após um reinício manual do aparelho e o retorno do root, esperar 1 min **sem abrir o app** e rodar `rg-harness.sh b14a10close` (~30 s): valida `B13-BOOT-SERVICE` (serviço em primeiro plano e root percebido pelo próprio app), `B14-REBOOT-PERSIST` (`blockUninstall=true` + `GuardAdminReceiver` + `DATING` preservados após reboot) e `A10-VAULT-COLD-RESTORE` (restauração autenticada a frio do cofre AEAD com cópia de segurança automática, confirmando `device_id`, `install_epoch` incrementado, `DATING`, perfis ainda reconhecidos e `storage_fault=false`).
 3. Na retomada M3 (abaixo), validar liberação autorizada + limpeza ordenada (`B14` `prepareUninstallAsync`) com concessão real `A07` `uninstall_agent`, sem criar atalhos inseguros.
 
-**Retomada multidispositivo M3 (após fechamento local):**
+**Pendências locais:** regressão Windows das mudanças de 23/12 (`E02`, `E06`); acessibilidade sob demanda no Instagram real (`C03`); root ausente por um período após o boot (`B13`); reinstalação completa (`A10`).
+
+**Retomada multidispositivo M3 (suspensa; só a pedido do usuário):**
 4. Home Assistant (add-on), MQTT/TLS (`D03–D05`), AdGuard Home (`D06`), validação integrada LAN/Windows (`D07`, `E06`, `H06`) e autoridade de recuperação `A07` (passkey Safari/iPhone).
-5. Consolidação final Android e autorização de merge/build estável (`EXPERIMENTAL_E2E_BUILD=false`).
+5. Consolidação final Android e autorização de build estável (`EXPERIMENTAL_E2E_BUILD=false`). O merge dos PRs #3 a #6 foi autorizado em 23/12 e não é release.
 6. IA contextual (`F01–F06`) permanece como etapa posterior e complementar ao detector determinístico.
