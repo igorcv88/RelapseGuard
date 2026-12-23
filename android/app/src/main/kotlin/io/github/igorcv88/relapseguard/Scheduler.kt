@@ -26,6 +26,7 @@ object Scheduler {
         pendingWork: Boolean,
         nextGraceRemainingMs: Long? = null,
         experimentalRemainingMs: Long? = null,
+        detector: Boolean = false,
     ) {
         val am = context.getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(
@@ -41,6 +42,7 @@ object Scheduler {
         } else if (flow.blocked.isNotEmpty()) {
             candidates.add(CHECK_MS)
         }
+        if (detector) candidates.add(CHECK_MS) // garante o guarda do detector de pé
         if (nextGraceRemainingMs != null && nextGraceRemainingMs > 0) {
             candidates.add(minOf(nextGraceRemainingMs + 1_000L, CHECK_MS))
         }

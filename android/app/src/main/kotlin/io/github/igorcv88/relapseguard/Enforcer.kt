@@ -94,6 +94,8 @@ data class Snapshot(
     val profileRemovals: Map<String, Long> = emptyMap(),
     val profileGraceRemainingMs: Map<String, Long> = emptyMap(),
     val detectorEnabled: Boolean = false,
+    /** Acessibilidade ligada só com app monitorado aberto ([DetectorGuard] ativo). */
+    val detectorOnDemand: Boolean = false,
     /** Fluxo legítimo de desativação voluntária e integridade de armazenamento. */
     val agentMode: AgentMode = AgentMode.ACTIVE,
     val deactivationGraceRemainingMs: Long? = null,
@@ -165,6 +167,31 @@ class Enforcer private constructor(private val app: Context) {
     private val rootProbeHandler = Handler(Looper.getMainLooper())
     private val rootProbe = Runnable { worker.execute(::probeRoot) }
     private var rootMisses = 0
+
+    /** (exigido pela política, há o que detectar); null até a primeira carga. Lido pelo [DetectorGuard]. */
+    @Volatile var detectorNeed: Pair<Boolean, Boolean>? = null
+        private set
+
+    private fun updateDetectorNeed(s: PersistedState) {
+        detectorNeed = (s.policy.detectorDesiredEnabled && s.lifecycle.mode != AgentMode.DEACTIVATED_BY_GRACE) to
+            // Estado ilegível parece vazio: não é motivo para desligar o detector.
+            (repo.storageFault || s.profiles.profiles.isNotEmpty() || s.experimentalTest.state in setOf(ExperimentalState.ARMED, ExperimentalState.RUNNING))
+    }
+
+    private fun detectorNeeded() = detectorNeed?.let { it.first && it.second } ?: false
+
+    fun refreshDetectorAsync() = worker.execute {
+        _snapshot.value = _snapshot.value.copy(detectorEnabled = detectorEnabled(), detectorOnDemand = DetectorGuard.active(app))
+    }
+
+    /** Concede as permissões do guarda; sem elas, a acessibilidade fica sempre ligada (falha fechada). */
+    private fun ensureDetector() {
+        if (!detectorNeeded()) return
+        if (!DetectorGuard.canWrite(app) || !DetectorGuard.canSense(app)) runCatching { root.grantDetectorGuard() }
+        if (!DetectorGuard.active(app) && !detectorEnabled()) {
+            runCatching { root.enableAccessibilityService(ContextMonitor.component(app.packageName)) }
+        }
+    }
     private val appSignerCertSha256: String by lazy { computeAppSignerCertSha256() }
     private var currentTiming: ReconcileTiming? = null
     private val risk = RiskEngine(
@@ -179,6 +206,7 @@ class Enforcer private constructor(private val app: Context) {
             if (!hadLocalAtStart) ensureVaultInitialized(late = false)
             val loaded = repo.load()
             profiles = loaded.profiles
+            updateDetectorNeed(loaded)
             experimentalCache = loaded.experimentalTest.tick(clock.now(), BuildConfig.EXPERIMENTAL_E2E_BUILD)
         }
     }
@@ -661,6 +689,7 @@ class Enforcer private constructor(private val app: Context) {
                     "a11y" to when {
                         !snapNow.policy.detectorDesiredEnabled -> "disabled_by_policy"
                         snapNow.detectorEnabled && DetectorStats.connectedAtElapsed > 0 -> "ok"
+                        snapNow.detectorOnDemand && DetectorStats.monitoredForeground == false -> "ok"
                         else -> "disconnected_unexpected"
                     },
                     "storage" to when {
@@ -730,7 +759,9 @@ class Enforcer private constructor(private val app: Context) {
             "end_sessions" -> endAll to "Sessões encerradas pela pessoa de confiança"
             "cancel_permanent" -> noPermanent(s) to "Bloqueio permanente cancelado pela pessoa de confiança"
             "reduce_policy_now" -> (s.pendingPolicy?.let { s.copy(policy = it.policy, pendingPolicy = null) } ?: s) to "Política reduzida sem carência"
-            "disable_detector" -> s.also { runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) } } to "Detector desativado"
+            "disable_detector" -> s.copy(
+                policy = s.policy.copy(version = s.policy.version + 1, detectorDesiredEnabled = false), // senão o guarda o religaria
+            ).also { runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) } } to "Detector desativado"
             "uninstall_agent" -> s.copy(lifecycle = s.lifecycle.authorizeA07Uninstall()) to "Desinstalação autorizada pela pessoa de confiança — confirme a limpeza ordenada na interface"
             "change_custodian" -> s to "Troca de pessoa de confiança autorizada"
             else -> s to ""
@@ -865,6 +896,7 @@ class Enforcer private constructor(private val app: Context) {
         val (s, msg) = block(repo.load(), now)
         repo.save(s)
         profiles = s.profiles
+        updateDetectorNeed(s)
         experimentalCache = s.experimentalTest
         val flow = effectiveFlow(s, now)
         val testPkg = if (s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE) null else s.testTargets.values.firstOrNull()
@@ -933,6 +965,7 @@ class Enforcer private constructor(private val app: Context) {
         )
         if (!repo.storageFault) repo.save(s)
         profiles = s.profiles
+        updateDetectorNeed(s)
         experimentalCache = s.experimentalTest
         timing.mark("state")
         val deactivated = s.lifecycle.mode == AgentMode.DEACTIVATED_BY_GRACE
@@ -941,8 +974,8 @@ class Enforcer private constructor(private val app: Context) {
         val testPkg = if (deactivated) null else s.testTargets.values.firstOrNull()
 
         // Alarme e serviço garantidos antes do root: lentidão, travamento ou morte adiante não os perde.
-        Scheduler.schedule(app, flow, true, nextGraceMs(s, now), experimentalRemaining(s, now))
-        WatchdogService.ensureStarted(app, flow, testPkg, s.placeholders.isNotEmpty(), syncStore.config() != null, _snapshot.value.root == false)
+        Scheduler.schedule(app, flow, true, nextGraceMs(s, now), experimentalRemaining(s, now), detectorNeeded())
+        WatchdogService.ensureStarted(app, flow, testPkg, s.placeholders.isNotEmpty(), syncStore.config() != null, detectorNeeded(), _snapshot.value.root == false)
 
         val inventory = try {
             root.inventory()
@@ -968,6 +1001,7 @@ class Enforcer private constructor(private val app: Context) {
             return
         }
 
+        ensureDetector()
         if (!deactivated && !s.policy.detectorDesiredEnabled && detectorEnabled()) {
             runCatching { root.disableAccessibilityService(ContextMonitor.component(app.packageName)) }
         }
@@ -1277,8 +1311,8 @@ class Enforcer private constructor(private val app: Context) {
         if (reason == "watchdog") EventStats.reconciled()
         if (snap.root == false) watchRoot(false)
         runCatching { StatusFile.write(app, _snapshot.value, reason, s.ledger.owned.size) }.onFailure { Log.w(TAG, "status write failed") }
-        Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), experimentalRemaining(s, now))
-        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured, rootMissing = snap.root == false)
+        Scheduler.schedule(app, flow, pendingWork, nextGraceMs(s, now), experimentalRemaining(s, now), detectorNeeded())
+        WatchdogService.sync(app, flow, testPkg, s.placeholders.isNotEmpty(), configured, detectorNeeded(), rootMissing = snap.root == false)
         if (configured) SyncClient.get(app).start(s.deviceId) else SyncClient.get(app).stop()
     }
 
@@ -1323,6 +1357,7 @@ class Enforcer private constructor(private val app: Context) {
         profileRemovals = s.profiles.pendingRemovals.associate { it.profileId to it.effectiveAtWallMs },
         profileGraceRemainingMs = s.profiles.pendingRemovals.associate { it.profileId to Countdown.remaining(it.anchor, now) },
         detectorEnabled = detectorEnabled(),
+        detectorOnDemand = DetectorGuard.active(app),
         agentMode = s.lifecycle.mode,
         deactivationGraceRemainingMs = s.lifecycle.graceRemainingMs(now),
         storageRecovered = repo.storageRecovered,

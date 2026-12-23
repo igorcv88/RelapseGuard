@@ -287,6 +287,8 @@ class MainActivity : ComponentActivity() {
             }
             val detState = when {
                 !snap.policy.detectorDesiredEnabled -> "Detector desativado voluntariamente pela política"
+                snap.detectorOnDemand && !snap.detectorEnabled ->
+                    "Detector de prontidão: a acessibilidade liga sozinha ao abrir o Instagram e desliga ao sair · religado após desligamento externo ${DetectorStats.guardHeals.get()}x"
                 !snap.detectorEnabled -> "Proteção degradada: serviço de acessibilidade desativado externamente"
                 DetectorStats.connectedAtElapsed > 0 ->
                     "Detector ativo e conectado · superfície ${DetectorStats.lastSurface} · gatilhos ${DetectorStats.triggers.get()} · " +
@@ -294,7 +296,7 @@ class MainActivity : ComponentActivity() {
                 else -> "Detector habilitado, aguardando conexão do serviço de acessibilidade"
             }
             Text(detState, style = MaterialTheme.typography.bodySmall)
-            if (snap.policy.detectorDesiredEnabled && !snap.detectorEnabled) {
+            if (snap.policy.detectorDesiredEnabled && !snap.detectorEnabled && !snap.detectorOnDemand) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = { enforcer.enableDetectorAsync() }) { Text("Ativar (root)") }
                     OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Acessibilidade") }

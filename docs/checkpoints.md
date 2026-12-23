@@ -1,5 +1,19 @@
 # Checkpoints
 
+## Android C03/B13 — 23/12/2026 · acessibilidade sob demanda e religação do detector
+
+**Origem:** um app de terceiros recusava o aparelho com o detector ligado e a loja encerrou o RelapseGuard à força (registro de saída do sistema); com a acessibilidade desligada, o aviso sumiu (relato do usuário). O teste expôs falha maior: o interruptor de acessibilidade do sistema anulava a carência de 48 h do detector.
+
+- `DetectorGuard` (no `WatchdogService`): liga a acessibilidade só com um app monitorado em primeiro plano, desliga ao sair e a religa se desligada por fora. Consulta o histórico de uso a cada 1 s, só com a tela ligada.
+- Permissões concedidas uma vez via root (`WRITE_SECURE_SETTINGS`, acesso ao uso); depois valem também sem root. Sem observar o primeiro plano, a acessibilidade fica sempre ligada (falha fechada).
+- O serviço passa a rodar também só pelo detector, quando há perfil cadastrado.
+- Ao conectar com o app já aberto, a tela atual é lida uma vez.
+- `disable_detector` (custodiante) passa a alterar a política; antes, nada impediria a religação.
+
+**Limites:** primeiros instantes após abrir o app sem detector (medir em `B13-A11Y-OPEN`). Encerramento forçado do RelapseGuard ainda derruba tudo até ele ser aberto de novo.
+
+**Não validado:** tudo no aparelho. Teste: `a11ygate` (protocolo 14).
+
 ## Android B13/A10 — 23/12/2026 · serviço e reaplicação quando o root não existe no boot
 
 **Origem:** relato de uso (serviço não sobrevive ao reinício quando o root se perde e é obtido de novo depois). Causa física **não confirmada**: sem log do aparelho. Defeitos abaixo encontrados por leitura do código.

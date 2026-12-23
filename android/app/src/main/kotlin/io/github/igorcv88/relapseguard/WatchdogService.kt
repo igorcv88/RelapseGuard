@@ -38,6 +38,7 @@ class WatchdogService : Service() {
         Enforcer.get(this).reconcileAsync("watchdog")
     }
     private var registered = false
+    private var guard: DetectorGuard? = null
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             EventStats.received(intent.action)
@@ -76,6 +77,7 @@ class WatchdogService : Service() {
             registerReceiver(receiver, packages, RECEIVER_EXPORTED)
         }
         registered = true
+        guard = DetectorGuard(this).also { it.start() }
         packageManager.packageInstaller.registerSessionCallback(sessions, handler)
         EventStats.mode = if (allUsersActive) "all_users" else "own_user"
         EventStats.registeredAtElapsed = android.os.SystemClock.elapsedRealtime()
@@ -133,6 +135,7 @@ class WatchdogService : Service() {
 
     override fun onDestroy() {
         running = false
+        guard?.stop()
         if (registered) {
             unregisterReceiver(receiver)
             packageManager.packageInstaller.unregisterSessionCallback(sessions)
@@ -155,6 +158,7 @@ class WatchdogService : Service() {
             mode == MODE_SESSION && test != null -> b.setContentTitle("RelapseGuard · teste").setContentText("App de teste restrito")
             mode == MODE_SESSION -> b.setContentTitle("RelapseGuard · proteção ativa").setContentText("Serviços bloqueados até o fim da sessão")
             mode == MODE_SYNC -> b.setContentTitle("RelapseGuard · coordenado").setContentText("Aguardando gatilhos de outros dispositivos")
+            mode == MODE_DETECTOR -> b.setContentTitle("RelapseGuard · detector").setContentText("Ativo só enquanto o Instagram está aberto")
             else -> b.setContentTitle("RelapseGuard · bloqueio permanente").setContentText("Restrições da política mantidas")
         }
         // Suspensões já aplicadas persistem sem root, mas regras web e correções não: não afirmar cobertura.
@@ -176,6 +180,7 @@ class WatchdogService : Service() {
         private const val MODE_SESSION = "session"
         private const val MODE_PERMANENT = "permanent"
         private const val MODE_SYNC = "sync"
+        private const val MODE_DETECTOR = "detector"
         private const val USER_ALL = -1
         private const val INTERACT_ACROSS_USERS = "android.permission.INTERACT_ACROSS_USERS"
 
@@ -189,10 +194,11 @@ class WatchdogService : Service() {
 
         fun crossUser(context: Context) = context.checkSelfPermission(INTERACT_ACROSS_USERS) == PackageManager.PERMISSION_GRANTED
 
-        private fun modeFor(flow: FlowStatus, placeholders: Boolean, coordinator: Boolean) = when {
+        private fun modeFor(flow: FlowStatus, placeholders: Boolean, coordinator: Boolean, detector: Boolean) = when {
             flow is FlowStatus.Locked -> MODE_SESSION
             flow.blocked.isNotEmpty() || placeholders -> MODE_PERMANENT
             coordinator -> MODE_SYNC
+            detector -> MODE_DETECTOR
             else -> null
         }
 
@@ -200,16 +206,23 @@ class WatchdogService : Service() {
          * Sobe o serviço antes do trabalho root, sem nunca pará-lo. A permissão de iniciar em segundo
          * plano dada por boot ou alarme dura segundos; esperar os comandos root podia esgotá-la.
          */
-        fun ensureStarted(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean, coordinator: Boolean, rootMissing: Boolean) {
-            if (!running && modeFor(flow, placeholders, coordinator) != null) {
-                sync(context, flow, testPackage, placeholders, coordinator, rootMissing)
+        @Suppress("LongParameterList")
+        fun ensureStarted(
+            context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean,
+            coordinator: Boolean, detector: Boolean, rootMissing: Boolean,
+        ) {
+            if (!running && modeFor(flow, placeholders, coordinator, detector) != null) {
+                sync(context, flow, testPackage, placeholders, coordinator, detector, rootMissing)
             }
         }
 
         @Suppress("LongParameterList")
-        fun sync(context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean, coordinator: Boolean, rootMissing: Boolean) {
+        fun sync(
+            context: Context, flow: FlowStatus, testPackage: String?, placeholders: Boolean,
+            coordinator: Boolean, detector: Boolean, rootMissing: Boolean,
+        ) {
             val intent = Intent(context, WatchdogService::class.java)
-            val mode = modeFor(flow, placeholders, coordinator)
+            val mode = modeFor(flow, placeholders, coordinator, detector)
             if (mode == null) {
                 context.stopService(intent)
                 return

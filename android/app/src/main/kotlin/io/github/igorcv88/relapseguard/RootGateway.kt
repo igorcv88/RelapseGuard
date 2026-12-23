@@ -225,6 +225,11 @@ class RootGateway(private val ownPackage: String, private val ownApkPath: String
         run("pm grant $ownPackage android.permission.INTERACT_ACROSS_USERS")
     }
 
+    /** Permissões do [DetectorGuard]: alterar a lista de acessibilidade e ver qual app está aberto. */
+    fun grantDetectorGuard() {
+        run("pm grant $ownPackage android.permission.WRITE_SECURE_SETTINGS; appops set $ownPackage GET_USAGE_STATS allow")
+    }
+
     /** B14: ativa o administrador mínimo de dispositivo (sem Device Owner, preservando Knox/Pasta Segura). */
     fun enableDeviceAdmin(component: String): Boolean {
         if (!COMPONENT.matches(component)) return false

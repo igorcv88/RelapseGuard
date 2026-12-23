@@ -15,6 +15,16 @@
         android:name="android.permission.INTERACT_ACROSS_USERS"
         tools:ignore="ProtectedPermissions" />
     <!--
+        Concedidas via root (pm grant / appops): o detector só fica ligado com um app monitorado em
+        primeiro plano e é religado se desligado por fora. Só nomes de pacote; nada é gravado.
+    -->
+    <uses-permission
+        android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <!--
         Necessária: sem visibilidade, o sistema filtra PACKAGE_ADDED/REMOVED e PACKAGES_UNSUSPENDED
         de pacotes invisíveis ao receptor (falhas físicas B1-04/B2-01). Também lê o certificado de
         placeholders. App distribuído fora da Play Store; nenhum dado de apps é lido ou exportado.

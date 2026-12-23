@@ -36,6 +36,8 @@
 #              retorno do root (B13-BOOT-SERVICE, lido antes de qualquer reconciliação do harness; não
 #              abrir o app antes), persistência (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
 #              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança).
+#   a11ygate   curto (protocolo 14, ~1 min, tela desbloqueada): acessibilidade sob demanda na fixture
+#              social (liga ao abrir, desliga ao sair) e religação após desligamento externo.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
 #   run        matriz completa B1/B2 (etapas 1–4). Ambos retomam da última etapa concluída.
 #   play       investigação opcional de download na Play Store (B2-02), com uma confirmação visual.
@@ -75,6 +77,7 @@ ACT_TEST=$APP.harness.START_TEST
 ACT_REC=$APP.harness.RECONCILE
 ACT_ADD_PROFILE=$APP.harness.ADD_TEST_PROFILE
 ACT_CLEAR_PROFILES=$APP.harness.CLEAR_TEST_PROFILES
+ACT_HOLD=$APP.harness.HOLD_DETECTOR
 
 log() { echo "[rg $(awk '{printf "%d", $1}' /proc/uptime)s] $*" >&2; }
 step() { STEP=$((STEP + 1)); log "($STEP) $*"; }
@@ -191,7 +194,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=13
+HARNESS_PROTOCOL=14
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -782,7 +785,10 @@ phcost() {
 
 # ---------- detector (C02–C04): perfil de teste sintético na fixture social ----------
 a11y_get() { v=$(settings get secure "$1" </dev/null 2>/dev/null); [ "$v" = null ] && v=""; printf '%s' "$v"; }
+# O app só mantém o detector ligado com um app monitorado aberto; o harness pede exceção temporária.
+a11y_hold() { am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_HOLD" --ei minutes "$1" </dev/null >/dev/null 2>&1; }
 a11y_restore() { # volta exatamente à lista do usuário salva antes da etapa
+  [ -f "$WORK/a11y.enabled_accessibility_services" ] && { a11y_hold 0; sleep 2; }
   for k in enabled_accessibility_services accessibility_enabled; do
     [ -f "$WORK/a11y.$k" ] || continue
     v=$(cat "$WORK/a11y.$k")
@@ -793,6 +799,7 @@ a11y_enable() { # salva a lista original (uma vez) e acrescenta o detector
   for k in enabled_accessibility_services accessibility_enabled; do
     [ -f "$WORK/a11y.$k" ] || a11y_get "$k" > "$WORK/a11y.$k"
   done
+  a11y_hold 15; sleep 1
   cur=$(a11y_get enabled_accessibility_services)
   case ":$cur:" in *":$DET:"*) ;; *) settings put secure enabled_accessibility_services "${cur:+$cur:}$DET" </dev/null >/dev/null 2>&1 ;; esac
   settings put secure accessibility_enabled 1 </dev/null >/dev/null 2>&1
@@ -827,6 +834,7 @@ top_activity() {
 # settle: pede reconciliação e espera um status publicado depois do pedido (contadores consistentes).
 settle() { t=$(now_ms); reconcile; wait_for 15 fresh_status "$t" >/dev/null; }
 det_connected() { settle; [ "$(det_field connected)" = true ]; }
+disconnects_gt() { settle; [ "$(det_field disconnects)" -gt "$1" ] 2>/dev/null; }
 test_profiles_ge() { [ "$(det_field test_profiles)" -ge "$1" ] 2>/dev/null; }
 s_suspended() { suspended 0 "$LAB_S"; }
 test_profiles_zero() { settle; [ "$(det_field test_profiles)" = 0 ]; }
@@ -991,27 +999,65 @@ det_metrics() {
     "$(det_field last_decision_latency_ms | grep -E '^-?[0-9]+$' || echo -1)"
 }
 
+a11y_strip() { # desliga só o detector, como o interruptor das configurações
+  cur_a11y=$(a11y_get enabled_accessibility_services)
+  stripped=$(printf '%s' "$cur_a11y" | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
+  if [ -z "$stripped" ]; then
+    settings delete secure enabled_accessibility_services </dev/null >/dev/null 2>&1
+  else
+    settings put secure enabled_accessibility_services "$stripped" </dev/null >/dev/null 2>&1
+  fi
+}
+a11y_on() { case ":$(a11y_get enabled_accessibility_services):" in *":$DET:"*) return 0 ;; *) return 1 ;; esac; }
+
+# Acessibilidade sob demanda. O perfil sintético não casa com a tela aberta (usuário não cadastrado).
+a11y_gate() {
+  CUR=$RES
+  step "acessibilidade sob demanda (fixture social)"
+  [ -f "$HERE/lab-social.apk" ] || { result B13-A11Y-OPEN SKIP 0 "fixture social" "lab-social.apk ausente"; return; }
+  others=$(a11y_get enabled_accessibility_services | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
+  lab_uninstall "$LAB_S"; lab_install 0 "$HERE/lab-social.apk" >/dev/null
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1; settle
+  if [ "$(det_field on_demand)" != true ]; then
+    result B13-A11Y-OPEN FAIL 0 "guarda do detector ativo" "on_demand=$(det_field on_demand)" "permissões não concedidas ou serviço parado"
+  else
+    wait_for 10 not a11y_on >/dev/null && idle=off || idle=on
+    social_open gate
+    lat=$(wait_for 10 a11y_on) && st=PASS || st=FAIL
+    [ "$idle" = off ] || st=FAIL
+    wait_for 15 det_connected >/dev/null || st=FAIL
+    result B13-A11Y-OPEN "$st" "$lat" "desligada fora do app, ligada ao abrir" "idle=$idle connected=$(det_field connected) connect_ms=$(det_field guard_connect_ms)"
+
+    h0=$(det_field guard_heals); a11y_strip
+    lat=$(wait_for 10 a11y_on) && st=PASS || st=FAIL
+    wait_for 15 det_connected >/dev/null || st=FAIL
+    h1=$(det_field guard_heals); [ "${h1:-0}" -gt "${h0:-0}" ] 2>/dev/null || st=FAIL
+    result B13-A11Y-HEAL "$st" "$lat" "desligada por fora com o app aberto: religada" "heals=$h0->$h1 connected=$(det_field connected)"
+
+    input keyevent KEYCODE_HOME </dev/null >/dev/null 2>&1
+    lat=$(wait_for 10 not a11y_on) && st=PASS || st=FAIL
+    now_l=$(a11y_get enabled_accessibility_services); [ "$now_l" = "$others" ] || st=FAIL
+    result B13-A11Y-CLOSE "$st" "$lat" "desligada ao sair; demais serviços intactos" "others_preserved=$([ "$now_l" = "$others" ] && echo yes || echo no)"
+  fi
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_CLEAR_PROFILES" </dev/null >/dev/null 2>&1
+  lab_uninstall "$LAB_S"
+}
+
 b13_lifecycle() {
   CUR=$RES
   step "B13 lifecycle automatizado (sintético)"
-  # B13-A11Y-DROP: desligar acessibilidade é detectado e reportado no status.json
+  # B13-A11Y-DROP: desligar acessibilidade é detectado, reportado e desfeito
   a11y_enable
   if wait_for 30 det_connected >/dev/null; then
     d0=$(det_field disconnects); [ -n "$d0" ] || d0=0
-    cur_a11y=$(a11y_get enabled_accessibility_services)
-    stripped=$(printf '%s' "$cur_a11y" | tr ':' '\n' | grep -v "^$DET$" | paste -sd ':' -)
-    if [ -z "$stripped" ]; then
-      settings delete secure enabled_accessibility_services </dev/null >/dev/null 2>&1
-    else
-      settings put secure enabled_accessibility_services "$stripped" </dev/null >/dev/null 2>&1
-    fi
-    if wait_for 20 not det_connected >/dev/null; then
-      settle
+    a11y_strip
+    if wait_for 20 disconnects_gt "$d0" >/dev/null && wait_for 20 det_connected >/dev/null; then
       d1=$(det_field disconnects); [ -n "$d1" ] || d1=0
       st=PASS; [ "$d1" -gt "$d0" ] 2>/dev/null || st=FAIL
-      result B13-A11Y-DROP "$st" 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected) disconnects=$d0->$d1" "" "$(det_metrics)"
+      result B13-A11Y-DROP "$st" 0 "queda detectada e detector religado" "connected=$(det_field connected) disconnects=$d0->$d1" "" "$(det_metrics)"
     else
-      result B13-A11Y-DROP FAIL 0 "queda de acessibilidade detectada no status" "connected=$(det_field connected)" "status não refletiu desconexão" "$(det_metrics)"
+      result B13-A11Y-DROP FAIL 0 "queda detectada e detector religado" "connected=$(det_field connected) disconnects=$d0->$(det_field disconnects)" "queda não refletida ou não desfeita" "$(det_metrics)"
     fi
   else
     result B13-A11Y-DROP INCONCLUSIVE 0 "detector conectado antes da queda" "connected=$(det_field connected)" "pré-condição"
@@ -1544,6 +1590,7 @@ expected() {
     localclose) echo "B04-U150-INSTALL B11-WEB-QUIC B11-WEB-QUIC-RESTORE A03-CLOCK-BOOTID B13-STORAGE-BAK" ;;
     b14a10) echo "B14-ADMIN-COEXIST A10-VAULT-OK B11-WEB-QUIC B11-WEB-QUIC-RESTORE" ;;
     b14pm) echo "B14-PM-BLOCK-LAB B14-SELF-PROTECTED" ;;
+    a11ygate) echo "B13-A11Y-OPEN B13-A11Y-HEAL B13-A11Y-CLOSE" ;;
     b14a10close) echo "B13-BOOT-SERVICE B14-REBOOT-PERSIST A10-VAULT-COLD-RESTORE" ;;
     run) echo "B1-01 B1-03 B1-04 B2-05 B2-01 B2-03 B2-04 B1-02 B1-07 B1-06 B2-01-absent B2-01-absent-restore PH-ID" ;;
   esac
@@ -1588,8 +1635,8 @@ main() {
   case "$mode" in
     preflight) preflight; report; return ;;
     cleanup) cleanup; report; return ;;
-    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b14a10close|b07cap|phcost|searchopen|search) MODE=$mode ;;
-    *) echo "uso: $0 [regress|b14a10close|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
+    run|regress|lote1|play|detector|observe|igdiag|m1pend|m1m2close|localclose|b14a10|b14pm|b14a10close|a11ygate|b07cap|phcost|searchopen|search) MODE=$mode ;;
+    *) echo "uso: $0 [regress|a11ygate|b14a10close|b14pm|b14a10|localclose|m1m2close|igdiag|m1pend|b07cap|phcost|searchopen|search|lote1|run|play|detector|observe|preflight|cleanup]" >&2; return 64 ;;
   esac
   log "RelapseGuard harness · modo $MODE · relatório incremental em $OUT"
   step "preflight (somente leitura)"
@@ -1633,6 +1680,11 @@ main() {
     real_session && { log "sessão real ativa"; report; return 2; }
     : > "$RES"; rm -f "$WORK"/stage*.tsv
     CUR=$RES; b14_pm_block_lab; b14_self_protected; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
+  fi
+  if [ "$MODE" = a11ygate ]; then
+    real_session && { log "sessão real ativa"; report; return 2; }
+    : > "$RES"; rm -f "$WORK"/stage*.tsv
+    a11y_gate; unreached; cleanup; report; log "concluído · relatório: $OUT"; return
   fi
   if [ "$MODE" = b14a10close ]; then
     real_session && { log "sessão real ativa"; report; return 2; }
