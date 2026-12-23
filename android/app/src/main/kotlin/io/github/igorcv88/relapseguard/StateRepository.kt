@@ -7,79 +7,56 @@ import android.util.AtomicFile
 import android.util.Log
 import io.github.igorcv88.relapseguard.core.Now
 import io.github.igorcv88.relapseguard.core.PersistedState
-import io.github.igorcv88.relapseguard.core.StateCodec
+import io.github.igorcv88.relapseguard.core.StateSlot
+import io.github.igorcv88.relapseguard.core.StateStore
 import java.io.File
-import java.io.FileNotFoundException
 import java.time.DateTimeException
 import java.util.UUID
 
 /**
  * Estado em armazenamento protegido por dispositivo (disponível antes do desbloqueio),
- * gravado de forma atômica com cópia espelho validada (`.bak.json`).
- * Falhas de leitura/corrupção nunca derrubam a reconciliação: recuperam do backup ou
- * inicializam em modo de falha fechada (`storageFault = true`) preservando recuperação legítima.
+ * gravado de forma atômica com cópia espelho validada (`.bak.json`). As regras de recuperação e de
+ * falha estão em [StateStore]; aqui ficam só os arquivos.
  */
 class StateRepository(context: Context) {
     private val dir = context.createDeviceProtectedStorageContext().filesDir
-    private val primaryFile = File(dir, "relapseguard-state.json")
-    private val backupFile = File(dir, "relapseguard-state.bak.json")
-    private val file = AtomicFile(primaryFile)
-    private val backup = AtomicFile(backupFile)
+    private val store = StateStore(
+        FileSlot(File(dir, "relapseguard-state.json")),
+        FileSlot(File(dir, "relapseguard-state.bak.json")),
+        newDeviceId = { UUID.randomUUID().toString() },
+        warn = { Log.w(TAG, it) },
+    )
 
-    @Volatile var storageRecovered: Boolean = false
-        private set
-    @Volatile var storageFault: Boolean = false
-        private set
+    val storageRecovered: Boolean get() = store.recovered
+    val storageFault: Boolean get() = store.fault
 
-    fun hasLocalState(): Boolean = primaryFile.exists() || backupFile.exists()
+    fun hasLocalState(): Boolean = store.hasState()
+    fun load(): PersistedState = store.load()
+    fun save(state: PersistedState) = store.save(state)
+    fun restore(state: PersistedState) = store.restore(state)
+    fun adoptProvisional() = store.adoptProvisional()
+    fun backupIntact(): Boolean = store.backupIntact()
 
-    @Synchronized
-    fun load(): PersistedState {
-        val primaryMissing = !primaryFile.exists()
-        if (!primaryMissing) {
-            runCatching { StateCodec.decode(String(file.readFully(), Charsets.UTF_8)) }
-                .onSuccess { return it }
-                .onFailure { Log.w(TAG, "primary state unreadable: ${it.javaClass.simpleName}") }
+    private class FileSlot(private val target: File) : StateSlot {
+        private val atomic = AtomicFile(target)
+
+        override fun exists() = target.exists()
+
+        override fun read() = String(atomic.readFully(), Charsets.UTF_8)
+
+        override fun write(raw: String) {
+            val out = atomic.startWrite()
+            try {
+                out.write(raw.toByteArray(Charsets.UTF_8))
+                atomic.finishWrite(out)
+            } catch (e: java.io.IOException) {
+                atomic.failWrite(out)
+                throw e
+            }
         }
-        if (backupFile.exists()) {
-            runCatching { StateCodec.decode(String(backup.readFully(), Charsets.UTF_8)) }
-                .onSuccess { restored ->
-                    storageRecovered = true
-                    storageFault = false
-                    runCatching { writeAtomic(file, StateCodec.encode(restored)) }
-                    return restored
-                }
-                .onFailure { Log.w(TAG, "backup state unreadable: ${it.javaClass.simpleName}") }
-        }
-        if (primaryMissing && !backupFile.exists()) {
-            return PersistedState(deviceId = UUID.randomUUID().toString()).also(::save)
-        }
-        // Corrupção total (primário e backup ilegíveis): falha fechada sem crash, preservando recuperação legítima.
-        storageFault = true
-        return PersistedState(deviceId = UUID.randomUUID().toString())
-    }
 
-    @Synchronized
-    fun save(state: PersistedState) {
-        val raw = StateCodec.encode(state)
-        writeAtomic(file, raw)
-        runCatching { writeAtomic(backup, raw) }.onFailure { Log.w(TAG, "backup write failed") }
-        storageFault = false
-    }
-
-    fun backupIntact(): Boolean = backupFile.exists() && runCatching {
-        StateCodec.decode(String(backup.readFully(), Charsets.UTF_8))
-        true
-    }.getOrDefault(false)
-
-    private fun writeAtomic(target: AtomicFile, raw: String) {
-        val out = target.startWrite()
-        try {
-            out.write(raw.toByteArray(Charsets.UTF_8))
-            target.finishWrite(out)
-        } catch (e: java.io.IOException) {
-            target.failWrite(out)
-            throw e
+        override fun setAside() {
+            target.copyTo(File(target.path + ".unreadable"), overwrite = true)
         }
     }
 

@@ -33,6 +33,7 @@ O executável não tem assinatura de código: o SmartScreen pode alertar.
 - Edição manual do `hosts` ou da política durante restrição é revertida em até ~30 s e contada
   (`tamper_hosts`, `tamper_chrome_policy`), reportada no status/ack.
 - Mudanças que ampliam proteção são imediatas; reduções de política aguardam 48 h.
+- Com bloqueio permanente, só a primeira configuração de sincronização é aceita; durante sessão, nenhuma.
 - Estado apagado é recomposto a partir do estado retido no coordenador (sessões ativas).
 - **Residual declarado:** o agente opera em modo usuário sem driver de kernel, de modo que intervenções administrativas privilegiadas fora do fluxo convencional ou ambientes de recuperação do sistema permanecem fora do escopo garantido. A extensão de navegador é complementar em Chrome não gerenciado; a política do Chrome e as regras locais continuam independentes dela. Navegadores fora da cobertura de política gerenciada possuem cobertura parcial.
 

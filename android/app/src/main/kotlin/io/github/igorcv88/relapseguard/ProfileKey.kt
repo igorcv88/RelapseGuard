@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
 import io.github.igorcv88.relapseguard.core.ProfileDigest
+import io.github.igorcv88.relapseguard.core.ProfileKeyCheck
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -22,10 +23,16 @@ object ProfileKey : ProfileDigest {
 
     @Volatile private var key: SecretKey? = null
 
-    fun hasKey(): Boolean = runCatching {
+    @Volatile private var checkCache: String? = null
+
+    /** null quando o KeyStore não respondeu: ausência não comprovada. */
+    fun hasKey(): Boolean? = runCatching {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         ks.containsAlias(ALIAS)
-    }.getOrDefault(false)
+    }.getOrNull()
+
+    /** Verificador da chave em uso, obtido pelo mesmo caminho do reconhecimento; null se ela não funcionar. */
+    fun check(): String? = checkCache ?: runCatching { ProfileKeyCheck.of(this) }.getOrNull()?.also { checkCache = it }
 
     /** A10: importa subchave HKDF no AndroidKeyStore (não exportável) para continuidade pós-reinstalação. */
     @Synchronized
@@ -38,6 +45,7 @@ object ProfileKey : ProfileDigest {
             KeyProtection.Builder(KeyProperties.PURPOSE_SIGN).build(),
         )
         key = null
+        checkCache = null
         true
     }.getOrDefault(false)
 

@@ -1,5 +1,19 @@
 # Checkpoints
 
+## Núcleo, Android e Windows — 23/12/2026 · invariantes de sessão, desativação, custódia e estado
+
+**Origem:** revisão de código. Cada item é uma garantia; as regras do núcleo têm teste automatizado.
+
+- **A02/C01/E02:** gatilho real, manual ou do detector, sempre inicia a sessão completa quando não há sessão protetora ativa. Continua sem prolongar uma sessão existente. Android e Windows.
+- **A07/B14:** a carência de 48 h vencida abre uma confirmação de 24 h; sem ela o pedido caduca. Confirmado durante uma sessão, vale ao fim dela, com espera única e teto de 24 h. A concessão do custodiante não muda.
+- **D05/E06:** a primeira configuração de sincronização é aceita com bloqueio permanente ligado. Nesse caso, a primeira pessoa de confiança passa a valer após 48 h. Troca e remoção seguem recusadas sob restrição.
+- **A04/B13:** estado ilegível nunca é gravado por cima do último estado bom. Até a recuperação, o app opera com estado provisório restritivo. Sem nenhuma fonte legível, recomeça restritivo, guarda o conteúdo antigo à parte e mantém a saída de 48 h.
+- **A10/C02:** cada perfil registra o verificador da chave que o gerou. O app informa se o reconhecimento está comprovado, pendente de confirmação ou se exige recadastro.
+
+**Após atualizar:** perfis antigos aparecem como não comprovados. Digitar cada um de novo em "Cadastrar perfil" confirma sem duplicar.
+
+**Não validado:** tudo no aparelho e no Windows real. Teste: `b14a10close` (protocolo 15), que passa a exigir reconhecimento de perfil após a restauração. Harness e APK devem ser do mesmo artefato.
+
 ## Android C03/B13 — 23/12/2026 · acessibilidade sob demanda e religação do detector
 
 **Origem:** um app de terceiros recusava o aparelho com o detector ligado e a loja encerrou o RelapseGuard à força (registro de saída do sistema); com a acessibilidade desligada, o aviso sumiu (relato do usuário). O teste expôs falha maior: o interruptor de acessibilidade do sistema anulava a carência de 48 h do detector.

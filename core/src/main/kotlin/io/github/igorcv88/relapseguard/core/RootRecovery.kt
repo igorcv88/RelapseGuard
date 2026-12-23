@@ -19,6 +19,13 @@ object RootRetry {
  * nenhuma restrição criada localmente nesse intervalo é perdida: sessões e bloqueio permanente se somam.
  */
 object LateRestore {
+    /**
+     * Estado provisório de uma falha de leitura: só as sessões iniciadas nesse intervalo se somam. A
+     * política provisória é um padrão restritivo, não uma escolha do dono, e não substitui a recuperada.
+     */
+    fun mergeProvisional(recovered: PersistedState, provisional: PersistedState): PersistedState =
+        merge(recovered, provisional.copy(policy = recovered.policy))
+
     fun merge(vault: PersistedState, local: PersistedState): PersistedState {
         val known = vault.engine.sessions.map { it.event.sessionId }.toSet()
         return vault.copy(

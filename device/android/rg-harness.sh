@@ -32,10 +32,11 @@
 #   b14pm      curto e não-destrutivo (protocolo 11, ~30 s): prova completa do bloqueio nativo
 #              blockUninstall do PackageManagerService na fixture lab.target (set true -> recusa
 #              DELETE_FAILED_OWNER_BLOCKED -> set false -> uninstall Success) + B14-SELF-PROTECTED.
-#   b14a10close curto e não-destrutivo (protocolo 13, ~30 s): valida o serviço após reinício manual e
+#   b14a10close curto e não-destrutivo (protocolo 15, ~45 s): valida o serviço após reinício manual e
 #              retorno do root (B13-BOOT-SERVICE, lido antes de qualquer reconciliação do harness; não
 #              abrir o app antes), persistência (B14-REBOOT-PERSIST) e restauração autenticada a frio do cofre AEAD sem
-#              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança).
+#              desinstalar o app principal (A10-VAULT-COLD-RESTORE, com cópia de segurança). Exige que os
+#              perfis continuem reconhecidos depois da restauração, não só presentes.
 #   a11ygate   curto (protocolo 14, ~1 min, tela desbloqueada): acessibilidade sob demanda na fixture
 #              social (liga ao abrir, desliga ao sair) e religação após desligamento externo.
 #              A verificação do catálogo não roda no aparelho (feita no desenvolvimento).
@@ -194,7 +195,7 @@ wait_expiry() { # espera o fim da sessão de teste da suíte; latência após o 
 }
 
 # ---------- integridade do build (H05) ----------
-HARNESS_PROTOCOL=14
+HARNESS_PROTOCOL=15
 binfo() { sed -n "s/^$1=//p" "$HERE/build-info.txt" 2>/dev/null | head -1; }
 installed_sha() {
   b=$(pm path "$APP" </dev/null 2>/dev/null | sed -n 's/^package://p' | grep 'base.apk$' | head -1)
@@ -1501,6 +1502,8 @@ b14_reboot_persist() {
     "helper=$h_get pm_blk=${pm_blk:-none} admin=$has_admin device_owner=$has_do vault_ok=${v_ok:-none} boot=${boot_src:-none} essential_suspended=${ess_bad:-none}"
 }
 
+test_recognized() { [ "$(det_field test_profile_recognized)" = true ]; }
+
 epoch_gt() {
   e_now=$(sed -n 's/^    "install_epoch": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
   v_now=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
@@ -1510,6 +1513,8 @@ epoch_gt() {
 a10_vault_cold_restore() {
   CUR=$RES
   step "A10 restauração autenticada a frio do cofre AEAD (simulação segura sem desinstalar)"
+  am broadcast -f 32 -n "$APP/.HarnessReceiver" -a "$ACT_ADD_PROFILE" --es profile "$TEST_PROFILE" </dev/null >/dev/null 2>&1
+  wait_for 20 test_recognized >/dev/null
   reconcile; sleep 2
   de_dir=/data/user_de/0/$APP/files
   dev0=$(jget device_id)
@@ -1517,6 +1522,10 @@ a10_vault_cold_restore() {
   prof0=$(sed -n 's/^    "profiles": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
   dating0=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
   v0=$(sed -n 's/^    "vault_ok": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
+  if ! test_recognized; then
+    result A10-VAULT-COLD-RESTORE INCONCLUSIVE 0 "perfil sintético reconhecido antes da simulação" "test_recognized=no" "pré-condição"
+    return
+  fi
   if [ "$v0" != true ] || [ -z "$dev0" ] || [ -z "$ep0" ]; then
     result A10-VAULT-COLD-RESTORE INCONCLUSIVE 0 "cofre AEAD íntegro antes da simulação" "vault_ok=${v0:-none} dev=${dev0:-empty} ep=${ep0:-empty}" "pré-condição"
     return
@@ -1534,16 +1543,22 @@ a10_vault_cold_restore() {
   dating1=$(grep -q '"DATING"' "$STATUS" 2>/dev/null && echo yes || echo no)
   fault1=$(sed -n 's/^    "storage_fault": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
   orphan1=$(sed -n 's/^    "post_reinstall_orphan_state": \([^,]*\).*/\1/p' "$STATUS" 2>/dev/null | head -1)
-  st=PASS
-  [ "$dev1" = "$dev0" ] && [ "${ep1:-0}" -gt "${ep0:-0}" ] 2>/dev/null && [ "$prof1" = "$prof0" ] && [ "$dating1" = "$dating0" ] && [ "$fault1" = false ] && [ "$orphan1" = false ] || st=FAIL
-  if [ "$st" != PASS ]; then
+  rec1=$(det_field profile_recognition); test_recognized && lab1=yes || lab1=no
+  st=PASS; why=""
+  [ "$dev1" = "$dev0" ] && [ "${ep1:-0}" -gt "${ep0:-0}" ] 2>/dev/null && [ "$prof1" = "$prof0" ] && [ "$dating1" = "$dating0" ] && [ "$fault1" = false ] && [ "$orphan1" = false ] && [ "$lab1" = yes ] || st=FAIL
+  case "$rec1" in
+    VERIFIED|NO_PROFILES) ;;
+    UNVERIFIED) [ "$st" = PASS ] && { st=INCONCLUSIVE; why="perfis antigos: cadastrar de novo no app para comprovar"; } ;;
+    *) st=FAIL ;;
+  esac
+  if [ "$st" = FAIL ]; then
     # Recuperação automática da cópia de segurança em caso de falha.
     cp "$WORK/safety-bak"/relapseguard-state*.json "$de_dir/" 2>/dev/null || true
     reconcile; sleep 2
   fi
   rm -rf "$WORK/safety-bak"
-  result A10-VAULT-COLD-RESTORE "$st" "$lat" "cofre AEAD restaura device_id, perfis, DATING e incrementa install_epoch sem storage_fault" \
-    "dev_match=$([ "$dev1" = "$dev0" ] && echo yes || echo no) epoch=${ep0}->${ep1:-none} profiles=${prof0}->${prof1:-none} dating=${dating0}->${dating1} fault=${fault1:-none} orphan=${orphan1:-none}"
+  result A10-VAULT-COLD-RESTORE "$st" "$lat" "cofre AEAD restaura device_id, DATING e perfis que continuam reconhecidos, sem storage_fault" \
+    "dev_match=$([ "$dev1" = "$dev0" ] && echo yes || echo no) epoch=${ep0}->${ep1:-none} profiles=${prof0}->${prof1:-none} dating=${dating0}->${dating1} fault=${fault1:-none} orphan=${orphan1:-none} test_recognized=$lab1 recognition=${rec1:-none}" "$why"
 }
 
 # ---------- modo play (opcional, interativo): download vs instalação na Play Store ----------

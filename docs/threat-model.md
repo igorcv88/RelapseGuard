@@ -47,7 +47,8 @@ dispositivo, D08), nunca silenciosamente aceita.
 - O custodiante não tem acesso administrativo geral nem a dados pessoais: vê apenas pedido,
   dispositivo, ação e prazos.
 - Sem custodiante, ou se o custodiante ficar indisponível, vale o caminho com carência de 48 h
-  (inclusive para trocar de custodiante). Manutenção legítima do sistema e recuperação de
+  (inclusive para trocar de custodiante, ou para fixar o primeiro com restrição ativa). A desativação
+  do agente ainda pede confirmação em até 24 h depois da carência; sem ela, o pedido caduca. Manutenção legítima do sistema e recuperação de
   emergência continuam possíveis (procedimento local do proprietário, fora do repositório público).
 
 ## Não objetivos

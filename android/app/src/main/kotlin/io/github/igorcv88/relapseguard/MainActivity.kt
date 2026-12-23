@@ -47,6 +47,7 @@ import io.github.igorcv88.relapseguard.core.CoverageStatus
 import io.github.igorcv88.relapseguard.core.ExperimentalState
 import io.github.igorcv88.relapseguard.core.FlowStatus
 import io.github.igorcv88.relapseguard.core.PolicyLimits
+import io.github.igorcv88.relapseguard.core.ProfileRecognition
 import io.github.igorcv88.relapseguard.core.UninstallStage
 import kotlinx.coroutines.delay
 import java.text.DateFormat
@@ -94,7 +95,7 @@ class MainActivity : ComponentActivity() {
             StatusCard(snap, elapsedTick)
             snap.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
 
-            if (snap.agentMode == AgentMode.ACTIVE && snap.flow !is FlowStatus.Locked) {
+            if (snap.agentMode == AgentMode.ACTIVE && (snap.flow !is FlowStatus.Locked || snap.testPackage != null)) {
                 Button(onClick = { confirmStart = true }) {
                     Text("Iniciar proteção agora (${hours(snap.policy.sessionDurationMs)})")
                 }
@@ -137,7 +138,7 @@ class MainActivity : ComponentActivity() {
             AlertDialog(
                 onDismissRequest = { confirmDeactivate = false },
                 title = { Text("Solicitar desativação voluntária?") },
-                text = { Text("Após a carência de 48 h, o agente removerá suas próprias suspensões, placeholders e regras web para manutenção ou desinstalação limpa. Você pode cancelar o pedido a qualquer momento durante a carência.") },
+                text = { Text("Depois da carência de 48 h será preciso confirmar o pedido aqui, em até 24 h; sem confirmação ele caduca. Confirmado, o agente remove suas próprias suspensões, placeholders e regras web, depois do fim da sessão que estiver em curso. Você pode cancelar a qualquer momento.") },
                 confirmButton = {
                     TextButton(onClick = {
                         confirmDeactivate = false
@@ -177,7 +178,7 @@ class MainActivity : ComponentActivity() {
                 Text("Aplicação em andamento: ${snap.applyingStage ?: "reconciliando"}", style = MaterialTheme.typography.bodySmall)
             }
             if (snap.storageFault) {
-                Text("Alerta de armazenamento: estado anterior ilegível. Recuperação local via carência de 48 h preservada.", style = MaterialTheme.typography.bodySmall)
+                Text("Alerta de armazenamento: estado anterior ilegível e preservado. Até a recuperação (exige root), as mudanças são provisórias.", style = MaterialTheme.typography.bodySmall)
             } else if (snap.storageRecovered) {
                 Text("Armazenamento recuperado automaticamente a partir da cópia de segurança.", style = MaterialTheme.typography.bodySmall)
             }
@@ -302,6 +303,11 @@ class MainActivity : ComponentActivity() {
                     OutlinedButton(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Acessibilidade") }
                 }
             }
+            when (snap.profileRecognition) {
+                ProfileRecognition.REENROLL -> "Os perfis cadastrados não são mais reconhecidos neste aparelho. Cadastre-os de novo."
+                ProfileRecognition.UNVERIFIED -> "Reconhecimento dos perfis ainda não comprovado. Digite cada um de novo em Cadastrar perfil para confirmar."
+                ProfileRecognition.VERIFIED, ProfileRecognition.NO_PROFILES -> null
+            }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
             Text("Ao abrir perfil ou conversa de um usuário cadastrado, buscá-lo ou focar o compositor de DM, o app volta à tela inicial e inicia a proteção. " +
                 "Menus de gerenciamento (excluir/bloquear) são ignorados. O nome é guardado só como resumo criptográfico. Remover exige 48 h.",
                 style = MaterialTheme.typography.bodySmall)
@@ -380,7 +386,12 @@ class MainActivity : ComponentActivity() {
                     style = MaterialTheme.typography.bodySmall,
                 )
                 snap.custodianChangeRemainingMs?.let {
-                    Text("Troca de pessoa de confiança proposta pelo coordenador: efetiva em ${duration(it)} sem autorização da atual.",
+                    Text(
+                        if (snap.custodianPinned) {
+                            "Troca de pessoa de confiança proposta pelo coordenador: efetiva em ${duration(it)} sem autorização da atual."
+                        } else {
+                            "Pessoa de confiança em cadastro: passa a valer em ${duration(it)}."
+                        },
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
@@ -491,6 +502,23 @@ class MainActivity : ComponentActivity() {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(onClick = { enforcer.prepareUninstallAsync() }) { Text("Preparar para desinstalar") }
                         OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Reativar proteção") }
+                    }
+                }
+                snap.deactivationConfirmRemainingMs != null -> {
+                    val left = duration(snap.deactivationConfirmRemainingMs)
+                    Text(
+                        if (snap.deactivationConfirmed) {
+                            "Desativação confirmada · vale ao fim da sessão atual, em até $left"
+                        } else {
+                            "Carência concluída · confirme em até $left ou o pedido caduca"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { enforcer.cancelOrReactivateAgentAsync() }) { Text("Manter proteção") }
+                        if (!snap.deactivationConfirmed) {
+                            TextButton(onClick = { enforcer.confirmAgentDeactivationAsync() }) { Text("Confirmar desativação") }
+                        }
                     }
                 }
                 snap.deactivationGraceRemainingMs != null -> {

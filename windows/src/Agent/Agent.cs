@@ -102,12 +102,12 @@ public sealed class AgentHost
 
     public SyncCore? Sync() => deviceKey.Length == 32 ? new SyncCore(State.DeviceId, EnvelopeCodec.Hmac(deviceKey)) : null;
 
-    /// <summary>Recusado durante restrição: desligar a propagação não encerra proteção.</summary>
+    /// <summary>Durante restrição só a primeira configuração é aceita: desligar a propagação não encerra proteção.</summary>
     public string Configure(SyncConfig? cfg, string? keyHex)
     {
         var c = Now();
         Engine.Tick(State, c);
-        if (Engine.Blocked(State, c).Count > 0 || State.Sessions.Count > 0) return "refused: restriction active";
+        if (!Engine.SyncConfigAllowed(State, c, Config() != null, cfg == null)) return "refused: restriction active";
         if (cfg == null) { File.Delete(ConfigFile); deviceKey = []; SaveKeys(); return "removed"; }
         if (keyHex != null)
         {
